@@ -19,8 +19,9 @@ It builds on other people's work:
   AppImage. https://github.com/astral-sh/python-build-standalone
 - **AppImage** and **appimagetool**, by the AppImage project, for the packaging.
   **zsync**, by Colin Phipps, for delta updates.
-- **OpenSSL**, by the OpenSSL Project and the SSLeay project. Version 3.5.10 is linked into
-  the yara-python module. Linux Guard's own code does not use it.
+- **OpenSSL**, by the OpenSSL Project and the SSLeay project. The AppImage contains OpenSSL
+  3.5.x: 3.5.10 in the yara-python module and in the bundled Python, and 3.5.9 inside ClamAV.
+  Linux Guard's own code does not use it.
   Licence: `licenses/openssl/LICENSE-3.5.10.txt` (Apache-2.0). https://www.openssl.org/
 
 Linux Guard is an independent project. It is not made, reviewed or endorsed by Cisco, Cisco
