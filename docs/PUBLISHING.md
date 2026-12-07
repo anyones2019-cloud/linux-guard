@@ -16,7 +16,7 @@ Nothing here has been done yet. Do it in this order.
    the AppImage contains the account name.
    `./make-release.sh anyones2019-cloud` writes `release-assets/` (lean AppImage, `.zsync`, the source
    tarballs and `SHA256SUMS`). Run the tests first: `tests/run-tests.sh`.
-5. Create the tag and release `v1.0.3` ("Latest", not a pre-release). Paste the 1.0.3 part of
+5. Create the tag and release `v1.0.4` ("Latest", not a pre-release). Paste the 1.0.4 part of
    `CHANGELOG.md` as the notes. Attach everything in `release-assets/`:
    - `Linux-Guard-x86_64.AppImage`
    - `Linux-Guard-x86_64.AppImage.zsync`

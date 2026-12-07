@@ -241,8 +241,6 @@ def gearlever_desktop_for(exe):
     try:
         target = os.path.realpath(str(exe))
         for f in apps.glob("*.desktop"):
-            if f.name == "linux-guard.desktop":          # ours
-                continue
             try:
                 txt = f.read_text(errors="replace")
             except OSError:

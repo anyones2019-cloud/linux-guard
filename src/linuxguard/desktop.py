@@ -10,7 +10,14 @@ from . import engine, watch, firewall
 
 APPS_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "applications"
 ICON_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "icons/hicolor/256x256/apps"
-DESKTOP_FILE = APPS_DIR / "linux-guard.desktop"
+# App ID (AppStream component ID = desktop file name = icon name). 1.0.4 changed the hyphen in the
+# GitHub name to an underscore, because AppStream warns about hyphens in the domain part of an ID.
+APP_ID = "io.github.anyones2019_cloud.LinuxGuard"
+DESKTOP_NAME = APP_ID + ".desktop"
+ICON_NAME = APP_ID
+OLD_DESKTOP_NAMES = ("linux-guard.desktop",)        # written by 1.0.0 - 1.0.3
+OLD_ICON_NAMES = ("linux-guard",)
+DESKTOP_FILE = APPS_DIR / DESKTOP_NAME
 
 
 def desktop_dir():
@@ -31,7 +38,7 @@ Name=Linux Guard
 GenericName=Virus scanner and firewall
 Comment=Scan for malware, watch Downloads, check email attachments, harden the firewall
 Exec="{exe}" gui
-Icon=linux-guard
+Icon={ICON_NAME}
 Terminal=false
 Categories=System;Security;Utility;
 Keywords=antivirus;virus;malware;trojan;clamav;firewall;security;
@@ -46,40 +53,141 @@ def install_desktop(exe=None, desktop_icon=True):
     exe = Path(exe)
     gl = watch.gearlever_desktop_for(exe)
     if gl:                                    # Gear Lever already made the menu entry: don't add a second one
-        remove_own_menu_entries()
+        remove_own_menu_entries()          # also old-ID entries of ours; Gear Lever's own entry is kept
         log_action("menu-entry", detail=f"left to Gear Lever ({gl.name})")
         return []
     APPS_DIR.mkdir(parents=True, exist_ok=True)
     ICON_DIR.mkdir(parents=True, exist_ok=True)
     icon = os.environ.get("LG_ICON")
     if icon and os.path.exists(icon):
-        shutil.copyfile(icon, ICON_DIR / "linux-guard.png")
+        shutil.copyfile(icon, ICON_DIR / (ICON_NAME + ".png"))
     DESKTOP_FILE.write_text(desktop_entry(exe))
     done = [str(DESKTOP_FILE)]
     if desktop_icon:
         dd = desktop_dir()
         if dd.is_dir():
-            d = dd / "linux-guard.desktop"
+            d = dd / DESKTOP_NAME
             d.write_text(desktop_entry(exe))
             os.chmod(d, 0o755)
             done.append(str(d))
-    for cmd in (["update-desktop-database", str(APPS_DIR)], ["kbuildsycoca6"], ["kbuildsycoca5"]):
-        if shutil.which(cmd[0]):
-            run(cmd, timeout=60)
+    migrate_old_menu_entries()             # remove/rename entries and icons left by 1.0.0 - 1.0.3
+    _refresh_menus()
     log_action("menu-entry", detail=", ".join(done))
     return done
 
 
+def _is_gearlever_entry(p):
+    """True if a desktop file was written by Gear Lever (we never delete those)."""
+    try:
+        txt = p.read_text(errors="replace")
+    except OSError:
+        return False
+    return "X-AppImage-Version" in txt or "gearlever" in txt.lower()
+
+
+def _menu_dirs():
+    return (APPS_DIR, desktop_dir())
+
+
 def remove_own_menu_entries():
     gone = []
-    for p in (DESKTOP_FILE, desktop_dir() / "linux-guard.desktop"):
+    for d in _menu_dirs():
+        for name in (DESKTOP_NAME,) + OLD_DESKTOP_NAMES:
+            p = d / name
+            try:
+                if p.exists() and not _is_gearlever_entry(p):
+                    p.unlink()
+                    gone.append(str(p))
+            except OSError:
+                pass
+    return gone
+
+
+def _icon_dirs():
+    base = _xdg("XDG_DATA_HOME", ".local/share")
+    dirs = [ICON_DIR]
+    for root in (base / "icons", HOME / ".icons"):
         try:
-            if p.exists():
-                p.unlink()
-                gone.append(str(p))
+            for d in root.glob("*/**/apps"):
+                if d.is_dir() and d not in dirs:
+                    dirs.append(d)
         except OSError:
             pass
+    pix = base / "pixmaps"
+    if pix.is_dir():
+        dirs.append(pix)
+    return dirs
+
+
+def migrate_old_menu_entries():
+    """Move menu entries, desktop shortcuts and icons written by 1.0.0 - 1.0.3 (linux-guard.desktop,
+    linux-guard.png) to the new app ID, so there is never a second 'Linux Guard' in the menu.
+    Entries made by Gear Lever are left alone. Returns the list of removed old files."""
+    gone = []
+    for d in _menu_dirs():
+        for name in OLD_DESKTOP_NAMES:
+            old = d / name
+            try:
+                if not old.is_file() or _is_gearlever_entry(old):
+                    continue
+                txt = old.read_text(errors="replace")
+                if "Name=Linux Guard" not in txt:      # not written by Linux Guard: leave it
+                    continue
+                for o in OLD_ICON_NAMES:
+                    txt = txt.replace(f"\nIcon={o}\n", f"\nIcon={ICON_NAME}\n")
+                new = d / DESKTOP_NAME
+                if not new.exists():
+                    new.write_text(txt)
+                    os.chmod(new, os.stat(old).st_mode & 0o777)
+                old.unlink()
+                gone.append(str(old))
+            except OSError:
+                pass
+    for d in _icon_dirs():
+        for o in OLD_ICON_NAMES:
+            for ext in (".png", ".svg"):
+                old = d / (o + ext)
+                try:
+                    if not old.is_file() or _icon_used_by_other_entry(o):
+                        continue
+                    new = d / (ICON_NAME + ext)
+                    if not new.exists():
+                        shutil.copyfile(old, new)
+                    old.unlink()
+                    gone.append(str(old))
+                except OSError:
+                    pass
+    if gone:
+        _refresh_menus()
+        log_action("menu-entry", detail="old ID cleaned up: " + ", ".join(gone))
     return gone
+
+
+def _icon_used_by_other_entry(name):
+    """True if a desktop file that is not ours (e.g. one made by Gear Lever) uses this icon name."""
+    ours = {DESKTOP_NAME} | set(OLD_DESKTOP_NAMES)
+    for d in _menu_dirs():
+        try:
+            files = list(d.glob("*.desktop"))
+        except OSError:
+            continue
+        for f in files:
+            if f.name in ours and not _is_gearlever_entry(f):
+                continue
+            try:
+                lines = f.read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+            for ln in lines:
+                if ln.startswith("Icon=") and Path(ln[5:].strip()).stem == name:
+                    return True
+    return False
+
+
+def _refresh_menus():
+    for cmd in (["update-desktop-database", str(APPS_DIR)], ["kbuildsycoca6"], ["kbuildsycoca5"]):
+        if shutil.which(cmd[0]):
+            run(cmd, timeout=60)
 
 
 def install(out=print):
@@ -121,6 +229,21 @@ def install(out=print):
     return dst
 
 
+def gearlever_linux_guard_entry():
+    """A Gear Lever menu entry for Linux Guard, found by its content (used when we do not know which
+    AppImage file we are running from). None if there is none."""
+    try:
+        for f in APPS_DIR.glob("*.desktop"):
+            if not _is_gearlever_entry(f):
+                continue
+            for ln in f.read_text(errors="replace").splitlines():
+                if ln.startswith("Name=") and ln[5:].strip().lower().startswith("linux guard"):
+                    return f
+    except OSError:
+        pass
+    return None
+
+
 def reconcile():
     """Cheap clean-up on every start. Never raises.
     - if Gear Lever made its own menu entry for this file, remove ours (no duplicates);
@@ -128,12 +251,14 @@ def reconcile():
       update) and we are running from a managed place, point them at the file we are running from."""
     try:
         cur = appimage_path()
+        gl = watch.gearlever_desktop_for(cur) if cur and cur.exists() else gearlever_linux_guard_entry()
+        if gl and any((d / n).exists() for d in _menu_dirs() for n in (DESKTOP_NAME,) + OLD_DESKTOP_NAMES):
+            if remove_own_menu_entries():
+                log_action("menu-entry", detail=f"duplicate removed, Gear Lever entry {gl.name} is used")
+        elif not gl:
+            migrate_old_menu_entries()        # 1.0.0 - 1.0.3 menu entry / icon -> new app ID
         if not cur or not cur.exists():
             return
-        gl = watch.gearlever_desktop_for(cur)
-        if gl and (DESKTOP_FILE.exists() or (desktop_dir() / "linux-guard.desktop").exists()):
-            remove_own_menu_entries()
-            log_action("menu-entry", detail=f"duplicate removed, Gear Lever entry {gl.name} is used")
         old = watch.unit_exe()
         if old and not os.path.exists(old) and str(old) != str(cur) and (
                 gl or watch.is_gearlever_managed(cur) or str(cur) == str(watch.INSTALL_PATH)):
@@ -171,9 +296,15 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
             p.unlink()
     watch.systemctl("daemon-reload")
     gone = remove_own_menu_entries()
-    icon = ICON_DIR / "linux-guard.png"
-    if icon.exists():
-        icon.unlink()
+    for d in _icon_dirs():
+        for n in (ICON_NAME,) + OLD_ICON_NAMES:
+            for ext in (".png", ".svg"):
+                icon = d / (n + ext)
+                try:
+                    if icon.exists() and not _icon_used_by_other_entry(n):
+                        icon.unlink()
+                except OSError:
+                    pass
     out("Background services and menu entries removed.")
     if restore_firewall:
         if firewall_needs_restore():

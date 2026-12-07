@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <component type="desktop-application">
-  <id>io.github.@OWNER_LC@.LinuxGuard</id>
+  <id>io.github.@OWNER_ID@.LinuxGuard</id>
   <name>Linux Guard</name>
   <summary>Virus scanner, Downloads watch and firewall helper built on ClamAV</summary>
   <developer id="io.github.@OWNER_LC@">
@@ -28,7 +28,7 @@
       everything, and this program cannot stop a flood of traffic from reaching your internet connection.
     </p>
   </description>
-  <launchable type="desktop-id">linux-guard.desktop</launchable>
+  <launchable type="desktop-id">io.github.@OWNER_ID@.LinuxGuard.desktop</launchable>
   <url type="homepage">https://github.com/@OWNER@/linux-guard</url>
   <url type="bugtracker">https://github.com/@OWNER@/linux-guard/issues</url>
   <categories>
@@ -46,6 +46,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.4" date="2026-12-07">
+      <description>
+        <p>The app ID is now io.github.anyones2019_cloud.LinuxGuard, so the AppStream metadata passes
+        validation for AppImageHub. Menu entries and icons left by older versions are moved to the new ID.</p>
+      </description>
+    </release>
     <release version="1.0.3" date="2026-12-07">
       <description>
         <p>The YARA module is built with OpenSSL 3.5.10 instead of OpenSSL 1.1.1w. System-private

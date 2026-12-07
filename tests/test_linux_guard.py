@@ -872,9 +872,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.3")
+        self.assertEqual(linuxguard.__version__, "1.0.4")
         lines = cli.status_lines()
-        self.assertIn("1.0.3", lines[0])
+        self.assertIn("1.0.4", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1175,6 +1175,117 @@ class T91OpenSSL(unittest.TestCase):
         rules = yara.compile(source='import "hash"\nimport "pe"\n'
                              'rule h { condition: hash.md5(0, filesize) == "x" or pe.is_signed }')
         self.assertEqual(len(list(rules)), 1)
+
+
+class T92AppId(unittest.TestCase):
+    """1.0.4: new app ID io.github.anyones2019_cloud.LinuxGuard; old linux-guard.desktop / linux-guard.png
+    left by 1.0.0 - 1.0.3 are moved to the new name, Gear Lever entries are kept."""
+
+    def setUp(self):
+        reset()
+        from linuxguard import desktop
+        self.desktop = desktop
+        self.apps = desktop.APPS_DIR
+        self.desk = desktop.desktop_dir()
+        self.icons = desktop.ICON_DIR
+        for d in (self.apps, self.desk, self.icons):
+            d.mkdir(parents=True, exist_ok=True)
+        self.clean()
+
+    def tearDown(self):
+        self.clean()
+
+    def clean(self):
+        for d in (self.apps, self.desk):
+            for f in d.glob("*.desktop"):
+                f.unlink()
+        for f in self.icons.glob("*"):
+            f.unlink()
+
+    def old_entry(self, d):
+        p = d / "linux-guard.desktop"
+        p.write_text('[Desktop Entry]\nType=Application\nName=Linux Guard\nExec="/home/x/Applications/Linux-Guard.AppImage" gui\n'
+                     'Icon=linux-guard\nStartupWMClass=linux-guard\n')
+        return p
+
+    def test_ids(self):
+        dk = self.desktop
+        self.assertEqual(dk.APP_ID, "io.github.anyones2019_cloud.LinuxGuard")
+        self.assertEqual(dk.DESKTOP_FILE.name, "io.github.anyones2019_cloud.LinuxGuard.desktop")
+        self.assertIn("Icon=io.github.anyones2019_cloud.LinuxGuard\n", dk.desktop_entry("/x/Linux-Guard.AppImage"))
+
+    def test_old_menu_entry_and_icon_are_moved(self):
+        old = self.old_entry(self.apps)
+        old_desk = self.old_entry(self.desk)
+        (self.icons / "linux-guard.png").write_bytes(b"png")
+        gone = self.desktop.migrate_old_menu_entries()
+        self.assertEqual(len(gone), 3)
+        self.assertFalse(old.exists())
+        self.assertFalse(old_desk.exists())
+        self.assertFalse((self.icons / "linux-guard.png").exists())
+        new = self.apps / "io.github.anyones2019_cloud.LinuxGuard.desktop"
+        self.assertTrue(new.exists())
+        self.assertIn("Icon=io.github.anyones2019_cloud.LinuxGuard\n", new.read_text())
+        self.assertIn('Exec="/home/x/Applications/Linux-Guard.AppImage" gui', new.read_text())
+        self.assertTrue((self.desk / "io.github.anyones2019_cloud.LinuxGuard.desktop").exists())
+        self.assertEqual((self.icons / "io.github.anyones2019_cloud.LinuxGuard.png").read_bytes(), b"png")
+        self.assertEqual(self.desktop.migrate_old_menu_entries(), [])      # second run: nothing to do
+
+    def test_gearlever_entry_with_old_name_is_kept(self):
+        gl = self.apps / "linux-guard.desktop"
+        gl.write_text("[Desktop Entry]\nName=Linux Guard\nExec=/home/x/AppImages/linux_guard.appimage\n"
+                      "Icon=linux-guard\nX-AppImage-Version=1.0.3\n")
+        (self.icons / "linux-guard.png").write_bytes(b"png")
+        self.assertEqual(self.desktop.migrate_old_menu_entries(), [])
+        self.assertTrue(gl.exists())
+        self.assertTrue((self.icons / "linux-guard.png").exists())
+        self.assertFalse((self.apps / "io.github.anyones2019_cloud.LinuxGuard.desktop").exists())
+
+    def test_uninstall_removes_new_and_old_names(self):
+        dk = self.desktop
+        (self.apps / dk.DESKTOP_NAME).write_text("[Desktop Entry]\nName=Linux Guard\n")
+        self.old_entry(self.apps)
+        (self.icons / (dk.ICON_NAME + ".png")).write_bytes(b"png")
+        (self.icons / "linux-guard.png").write_bytes(b"png")
+        sc = watch.systemctl
+        watch.systemctl = lambda *a: common.run(["true"])
+        fw = dk.firewall_needs_restore
+        dk.firewall_needs_restore = lambda: False
+        try:
+            dk.uninstall(lambda *a: None)
+        finally:
+            watch.systemctl = sc
+            dk.firewall_needs_restore = fw
+        self.assertFalse((self.apps / dk.DESKTOP_NAME).exists())
+        self.assertFalse((self.apps / "linux-guard.desktop").exists())
+        self.assertFalse((self.icons / (dk.ICON_NAME + ".png")).exists())
+        self.assertFalse((self.icons / "linux-guard.png").exists())
+
+    def test_reconcile_migrates_old_entry_on_start(self):
+        old = self.old_entry(self.apps)
+        env = os.environ.pop("APPIMAGE", None)
+        try:
+            self.desktop.reconcile()
+        finally:
+            if env is not None:
+                os.environ["APPIMAGE"] = env
+        self.assertFalse(old.exists())
+        self.assertTrue((self.apps / self.desktop.DESKTOP_NAME).exists())
+
+    def test_reconcile_keeps_gearlever_and_drops_our_old_entry(self):
+        gl = self.apps / "linux_guard.desktop"
+        gl.write_text("[Desktop Entry]\nName=Linux Guard\nExec=/home/x/AppImages/linux_guard.appimage\n"
+                      "X-AppImage-Version=1.0.3\n")
+        old = self.old_entry(self.apps)
+        env = os.environ.pop("APPIMAGE", None)
+        try:
+            self.desktop.reconcile()
+        finally:
+            if env is not None:
+                os.environ["APPIMAGE"] = env
+        self.assertTrue(gl.exists())
+        self.assertFalse(old.exists())
+        self.assertFalse((self.apps / self.desktop.DESKTOP_NAME).exists())
 
 
 if __name__ == "__main__":

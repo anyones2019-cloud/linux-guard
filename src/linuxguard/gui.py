@@ -753,7 +753,7 @@ def apply_palette(app):
 
 
 def main():
-    QGuiApplication.setDesktopFileName("linux-guard")   # Wayland app id -> taskbar icon
+    QGuiApplication.setDesktopFileName(desktop.APP_ID)   # Wayland app id -> taskbar icon (matches the .desktop file name)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("linux-guard")
     app.setApplicationDisplayName(APP_NAME)

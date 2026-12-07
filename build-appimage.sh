@@ -128,12 +128,16 @@ PySide6-Essentials $PYSIDE_VER   yara-python $YARA_VER   $(basename "$PYTGZ")
 Signatures bundled: $([ "$BUNDLE_DB" = 1 ] && echo yes || echo no)
 BI_EOF
 mkdir -p "$A/usr/share/metainfo"
-sed -e "s|@OWNER_LC@|$(echo "$LG_GH_OWNER" | tr 'A-Z' 'a-z')|g" -e "s|@OWNER@|$LG_GH_OWNER|g" \
-  "$W/packaging/linux-guard.metainfo.xml.in" > "$A/usr/share/metainfo/io.github.$(echo "$LG_GH_OWNER" | tr 'A-Z' 'a-z').LinuxGuard.appdata.xml"
+# App ID: the GitHub name with hyphens turned into underscores (AppStream warns about hyphens in the
+# domain part of an ID). The desktop file and the icon use the same ID. URLs keep the real GitHub name.
+OWNER_LC=$(echo "$LG_GH_OWNER" | tr 'A-Z' 'a-z')
+APP_ID="io.github.${OWNER_LC//-/_}.LinuxGuard"
+sed -e "s|@OWNER_LC@|$OWNER_LC|g" -e "s|@OWNER_ID@|${OWNER_LC//-/_}|g" -e "s|@OWNER@|$LG_GH_OWNER|g" \
+  "$W/packaging/linux-guard.metainfo.xml.in" > "$A/usr/share/metainfo/$APP_ID.appdata.xml"
 cat > "$A/AppRun" <<'APPRUN_EOF'
 #!/bin/bash
 HERE="$(dirname "$(readlink -f "$0")")"
-export LG_CLAM_DIR="$HERE/usr/clamav" LG_BUNDLED_DB="$HERE/usr/share/linux-guard/db" LG_ICON="$HERE/linux-guard.png"
+export LG_CLAM_DIR="$HERE/usr/clamav" LG_BUNDLED_DB="$HERE/usr/share/linux-guard/db" LG_ICON="$HERE/$APP_ID.png"
 unset PYTHONHOME QT_PLUGIN_PATH QML2_IMPORT_PATH QT_STYLE_OVERRIDE
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/usr/share/linux-guard/app"
 [ -n "${WAYLAND_DISPLAY:-}" ] && export QT_QPA_PLATFORM="${LG_QT_PLATFORM:-wayland;xcb}"
@@ -141,21 +145,21 @@ export QT_QPA_PLATFORMTHEME=xdgdesktopportal       # KDE's own file picker via t
 exec "$HERE/usr/python/bin/python3" -c 'import sys; from linuxguard.cli import main; sys.exit(main())' "$@"
 APPRUN_EOF
 chmod +x "$A/AppRun"
-cat > "$A/linux-guard.desktop" <<'D_EOF'
+cat > "$A/$APP_ID.desktop" <<D_EOF
 [Desktop Entry]
 Type=Application
 Name=Linux Guard
 GenericName=Virus scanner and firewall
 Comment=Scan for malware, watch Downloads, check email attachments, harden the firewall
 Exec=AppRun gui
-Icon=linux-guard
+Icon=$APP_ID
 Terminal=false
 Categories=System;Security;
 Keywords=antivirus;virus;malware;clamav;firewall;security;
 StartupWMClass=linux-guard
 X-AppImage-Name=Linux Guard
 D_EOF
-"$PY" - "$A/linux-guard.png" <<'ICON_EOF'
+"$PY" - "$A/$APP_ID.png" <<'ICON_EOF'
 import sys, zlib, struct
 N = 256
 def inside_shield(x, y):
@@ -187,12 +191,18 @@ def ch(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.
 open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", N, N, 8, 6, 0, 0, 0))
                               + ch(b"IDAT", zlib.compress(b"".join(rows), 9)) + ch(b"IEND", b""))
 ICON_EOF
-ln -sf linux-guard.png "$A/.DirIcon"
+ln -sf "$APP_ID.png" "$A/.DirIcon"
+# A copy in usr/share/applications, so AppStream finds the desktop file named in <launchable>
+# (otherwise appstreamcli warns "desktop-file-not-found").
+mkdir -p "$A/usr/share/applications"
+cp "$A/$APP_ID.desktop" "$A/usr/share/applications/$APP_ID.desktop"
 du -sh "$A/usr/python" "$A/usr/clamav" "$A/usr/share/linux-guard" "$Q"
 
 echo "== 7/7 appimagetool"
 rm -f "$OUT" "$OUT.zsync"
-NOAS=--no-appstream; command -v appstreamcli >/dev/null 2>&1 && NOAS=""
+# appimagetool's own AppStream check also checks that the homepage URL exists, which fails until the
+# GitHub repo is public. We check the metadata ourselves with "appstreamcli validate --no-net".
+NOAS=--no-appstream
 ( cd "$(dirname "$OUT")" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" $NOAS --comp zstd -u "$UPD_INFO" "$A" "$OUT" )
 [ -f "$OUT.zsync" ] || echo "WARNING: no .zsync file was written (zsyncmake missing?)"
 chmod +x "$OUT"; ls -lh "$OUT"; sha256sum "$OUT"
