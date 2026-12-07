@@ -37,6 +37,9 @@ It only reads files while scanning. Clean files are never changed, moved or re-s
   computer, and only your internet provider can deal with that. The firewall step only makes
   the computer ignore port scans and junk that does arrive.
 - No rootkit scanner, and RAR archives are not opened (see "Third-party software" below).
+- Folders in /tmp that belong to the system and that only root can open (systemd's private
+  folders for services, snap and the like) are skipped. They are listed as one line:
+  "N system-private folders skipped (normal)".
 
 ## Install
 
@@ -219,6 +222,7 @@ Linux Guard (GPL-2.0-only) runs these programs. They keep their own licences, th
   is not included, because its licence is not free software.
 - PySide6 and Qt 6.12.1 (used here under the GPL-2.0-only option of their licence).
 - Python 3.12 (python-build-standalone) and yara-python 4.5.4 with YARA 4.5.4 (BSD-3-Clause).
+  The yara-python module is our own build with OpenSSL 3.5.10 (Apache-2.0) linked in.
 - Linux Malware Detect signatures (GPL-2.0) and YARA Forge rules are downloaded when you
   update. They are not part of the AppImage.
 
@@ -236,8 +240,11 @@ the GPL components is attached to every release.
 
 ## No warranty
 
-This program is free software under the GNU General Public License, version 2 only. It comes
-with no warranty of any kind. See `LICENSE`. Quarantine and delete actions can remove files
+This program is free software under the GNU General Public License, version 2 only, with the
+OpenSSL linking exception (the wording is at the end of `LICENSE`). The exception is there
+because the YARA module is linked with OpenSSL 3.5, and the OpenSSL licence is not compatible
+with GPL-2.0 on its own.
+It comes with no warranty of any kind. See `LICENSE`. Quarantine and delete actions can remove files
 you wanted to keep; check the quarantine before the grace period ends.
 
 ## Credits

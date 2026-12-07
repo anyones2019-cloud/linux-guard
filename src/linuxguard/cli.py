@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Command line + simple numbered menu."""
 import argparse, os, shutil, sys, tempfile, time, zipfile

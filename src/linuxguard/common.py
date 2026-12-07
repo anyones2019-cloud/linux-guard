@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Paths, config, action log, notifications and small helpers."""
 import json, os, re, shutil, subprocess, time, hashlib

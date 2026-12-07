@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 # build-appimage.sh - build Linux-Guard-x86_64.AppImage
 #   bundled: Python 3.12 (python-build-standalone), PySide6-Essentials (Qt 6, trimmed), yara-python,
@@ -33,6 +33,12 @@ tar -xzf "$PYTGZ" -C "$A/usr"; PY=$A/usr/python/bin/python3; P=$A/usr/python; SP
 
 echo "== 2/7 PySide6 $PYSIDE_VER + yara-python $YARA_VER"
 "$PY" -m pip install -q --no-cache-dir --no-compile "PySide6-Essentials==$PYSIDE_VER" "yara-python==$YARA_VER"
+# The yara-python wheel ships OpenSSL 1.1.1w (end of life). Use our own build of yara-python 4.5.4 with
+# OpenSSL 3.5.10 linked in statically instead (vendor/, built by build-yara-openssl3.sh).
+YSO=$W/vendor/yara-openssl3.cpython-312-x86_64-linux-gnu.so
+[ -s "$YSO" ] || die "vendor/yara-openssl3.cpython-312-x86_64-linux-gnu.so missing (run build-yara-openssl3.sh)"
+cp "$YSO" "$SP/yara.cpython-312-x86_64-linux-gnu.so"
+rm -rf "$SP/yara_python.libs"
 
 echo "== 3/7 trim"
 "$PY" -m pip uninstall -y -q pip setuptools wheel >/dev/null 2>&1 || true

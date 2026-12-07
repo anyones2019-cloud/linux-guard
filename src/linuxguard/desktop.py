@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Install / uninstall: copy the AppImage to ~/Applications, app-menu entry + icon,
 automatic signature updates."""

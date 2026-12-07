@@ -19,9 +19,13 @@ It builds on other people's work:
   AppImage. https://github.com/astral-sh/python-build-standalone
 - **AppImage** and **appimagetool**, by the AppImage project, for the packaging.
   **zsync**, by Colin Phipps, for delta updates.
+- **OpenSSL**, by the OpenSSL Project and the SSLeay project. Version 3.5.10 is linked into
+  the yara-python module. Linux Guard's own code does not use it.
+  Licence: `licenses/openssl/LICENSE-3.5.10.txt` (Apache-2.0). https://www.openssl.org/
 
 Linux Guard is an independent project. It is not made, reviewed or endorsed by Cisco, Cisco
 Talos, R-fx Networks, VirusTotal or the other projects above. ClamAV is a trademark of Cisco.
 The names are used only to say which software is being run.
+
 
 Licence texts are in the `licenses/` folder. See also `THIRD-PARTY-NOTICES.md`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 # make-release.sh OWNER - build the files to attach to a GitHub release (nothing is uploaded).
 #   ./make-release.sh your-github-name

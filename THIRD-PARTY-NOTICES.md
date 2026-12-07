@@ -18,7 +18,7 @@ exact versions and the sha256 of the ClamAV package.
 | YARA (libyara, inside yara-python) | 4.5.4 | BSD-3-Clause (`licenses/yara/COPYING`) | Source: `yara-4.5.4.tar.gz`. |
 | ICU (libicuuc, libicui18n, libicudata) | 73 | ICU / Unicode licence (`licenses/icu/LICENSE`) | Comes inside the PySide6 wheel next to the Qt libraries. |
 | Libraries built into Qt (FreeType, HarfBuzz, libpng, PCRE2, zlib, double-conversion and others) | as in Qt 6.12.1 | their own permissive licences | Linked statically into the Qt libraries; see the Qt source tarball (`qtbase-everywhere-src-6.12.1.tar.xz`, folder `src/3rdparty`). |
-| OpenSSL libcrypto | 1.1.1w | OpenSSL licence (`licenses/openssl/LICENSE-1.1.1w.txt`) | Comes inside the yara-python wheel. |
+| OpenSSL (libcrypto) | 3.5.10 | Apache-2.0 (`licenses/openssl/LICENSE-3.5.10.txt`) | Linked statically into our own build of the yara-python module (`build-yara-openssl3.sh`). It replaces the OpenSSL 1.1.1w that came in the PyPI wheel. |
 | AppImage runtime (type 2, the start of every AppImage file) | commit fedfad5 | MIT (`licenses/appimage-runtime/type2-runtime-LICENSE.txt`) | Added by appimagetool. Statically contains libfuse 3.15.0 (LGPL-2.1, `libfuse-LGPL-2.1.txt`), squashfuse 0.5.2 (BSD-2-Clause), zstd, zlib, mimalloc and musl libc. Source: `appimage-type2-runtime-fedfad5.tar.gz`, `libfuse-3.15.0.tar.xz`, `squashfuse-0.5.2.tar.gz`. |
 
 ## Downloaded at run time, not part of the AppImage
@@ -33,3 +33,10 @@ exact versions and the sha256 of the ClamAV package.
 
 No malware samples are included anywhere. The tests use the EICAR test string, which is built
 in memory when the tests run.
+
+## OpenSSL linking exception
+
+Linux Guard itself is GPL-2.0-only. Because the bundled yara-python module is linked with
+OpenSSL 3.5.10 (Apache-2.0), whose licence is not compatible with the GPL-2.0 on its own, Linux Guard is
+distributed under GPL-2.0-only with the OpenSSL linking exception. The wording is at the end
+of `LICENSE`.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Detection engines: ClamAV (official signatures + Linux Malware Detect signatures)
 and YARA (YARA Forge "core" rule set). Also signature updates."""
@@ -682,6 +682,7 @@ def collect_files(paths, max_mb=500, skip_dirs=None, notes=None):
     limit = max_mb * 1024 * 1024
     files, skipped = [], 0
     notes = notes if notes is not None else []
+    private = []                     # root-only system folders we could not open (reported as one line)
 
     def skipped_path(d):
         d = os.path.abspath(d)
@@ -697,7 +698,11 @@ def collect_files(paths, max_mb=500, skip_dirs=None, notes=None):
         return not skipped_path(d)
 
     def walk_error(e):
-        notes.append(f"could not read folder {getattr(e, 'filename', '?')}: {getattr(e, 'strerror', e)}")
+        name = getattr(e, "filename", "?")
+        if is_private_system_dir(name):
+            private.append(name)
+        else:
+            notes.append(f"could not read folder {name}: {getattr(e, 'strerror', e)}")
 
     for p in paths:
         p = os.path.abspath(os.path.expanduser(str(p)))
@@ -741,7 +746,38 @@ def collect_files(paths, max_mb=500, skip_dirs=None, notes=None):
                     skipped += 1
                     continue
                 files.append(fp)
+    if private:
+        notes.append(private_folder_note(len(private)))
     return files, skipped
+
+
+PRIVATE_TEMP_PREFIXES = ("systemd-private-", "snap-private-tmp", "vbox-", "VMwareDnD", "vmware-")
+_TEMP_ROOTS = ("/tmp", "/var/tmp", "/run", "/var/run")
+
+
+def is_private_system_dir(path):
+    """True for a folder in /tmp (or /var/tmp, /run) that belongs to root or another user and that we
+    may not open: systemd's private /tmp for services, snap, virtual-machine helpers and the like.
+    Such folders hold no user files, so not being able to look inside is normal."""
+    try:
+        p = os.path.abspath(os.fspath(path))
+        if not os.path.isdir(p) or os.path.islink(p):
+            return False
+        if not any(under(p, t) and p != t for t in _TEMP_ROOTS):
+            return False
+        st = os.lstat(p)
+        if st.st_uid == os.getuid():
+            return False
+        if os.access(p, os.R_OK | os.X_OK):
+            return False
+        base = os.path.basename(p)
+        return base.startswith(PRIVATE_TEMP_PREFIXES) or os.path.dirname(p) in _TEMP_ROOTS
+    except OSError:
+        return False
+
+
+def private_folder_note(n):
+    return f"{n} system-private folder{'s' if n != 1 else ''} skipped (normal)"
 
 
 def _engine_of(threat):

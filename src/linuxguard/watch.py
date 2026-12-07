@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Downloads watch (inotify) and the systemd user units that run it and the updates."""
 import ctypes, ctypes.util, os, select, shutil, stat, struct, sys, time

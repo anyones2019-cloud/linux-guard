@@ -4,6 +4,7 @@
 /dl/
 /work/
 /tools/
+/vendor/
 /release-src/*.tar.*
 /release-src/*.tgz
 __pycache__/

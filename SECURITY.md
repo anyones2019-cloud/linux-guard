@@ -35,3 +35,13 @@ projects, although I am happy to hear about them so I can ship an updated build.
   `src/linuxguard/firewall.py`.
 - Quarantined files are scrambled and mode 000. That keeps them from running by accident. It is
   not encryption.
+
+## Bundled OpenSSL
+
+The AppImage contains OpenSSL 3.5.10, linked into the yara-python module. libyara uses it for
+the hash functions and the PE signature checks. 3.5 is a supported OpenSSL release line.
+Linux Guard's own code does not use it and does not open network connections itself: signature
+downloads go through ClamAV's `freshclam` and Python's own TLS.
+
+When OpenSSL publishes a security fix in the 3.5 line, I rebuild the yara-python module with it
+(`build-yara-openssl3.sh`) and ship a new Linux Guard release.

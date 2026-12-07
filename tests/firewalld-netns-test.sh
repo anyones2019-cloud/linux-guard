@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 # Runs the generated harden + undo scripts against a REAL firewalld inside a private network
 # namespace (does not touch this machine's real network). Needs root, firewalld, dbus-daemon.

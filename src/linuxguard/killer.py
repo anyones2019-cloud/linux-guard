@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """'Kill' part of the threat policy: stop running copies of a detected file and find/disable
 the entries that would start it again. Only processes owned by you are stopped; anything

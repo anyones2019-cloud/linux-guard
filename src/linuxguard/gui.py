@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Linux Guard desktop window (Qt 6 / PySide6; native on Wayland, falls back to X11)."""
 import contextlib, io, os, sys, time, traceback

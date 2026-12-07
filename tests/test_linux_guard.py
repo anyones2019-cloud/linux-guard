@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Linux Guard tests. Real ClamAV engine + real signatures; the only "malware" used is the
 harmless EICAR test string. Run:  tests/run-tests.sh"""
@@ -872,9 +872,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.2")
+        self.assertEqual(linuxguard.__version__, "1.0.3")
         lines = cli.status_lines()
-        self.assertIn("1.0.2", lines[0])
+        self.assertIn("1.0.3", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -935,7 +935,7 @@ class T84InstallUninstall(unittest.TestCase):
 
     def make_gl_entry(self):
         self.gl_desktop.write_text(f"[Desktop Entry]\nName=Linux Guard\nExec={self.app} gui\nTryExec={self.app}\n"
-                                   "Type=Application\nX-AppImage-Version=1.0.2\n")
+                                   "Type=Application\nX-AppImage-Version=1.0.3\n")
 
     def test_units_are_conditional_and_escaped(self):
         exe = self.home / "App 100%$x" / "Linux-Guard.AppImage"
@@ -1078,6 +1078,103 @@ class T84InstallUninstall(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--yes", buf.getvalue())
 
+
+
+class T90PrivateFolderNotes(unittest.TestCase):
+    """Root-only system folders in /tmp are reported once, as one line."""
+
+    def setUp(self):
+        reset()
+        engine.seed_from_bundle()
+        self.d = Path(tempfile.mkdtemp(prefix="lg-priv-"))
+        self.saved = []
+
+    def tearDown(self):
+        for p in self.d.iterdir():
+            try:
+                os.chmod(p, 0o700)
+            except OSError:
+                pass
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def fake_owner(self, uid):
+        """Pretend the folders below belong to another user (we are not root and cannot chown)."""
+        real = os.lstat
+        base = str(self.d)
+
+        class St:
+            def __init__(self, st, uid):
+                self._st, self.st_uid = st, uid
+            def __getattr__(self, n):
+                return getattr(self._st, n)
+
+        def lstat(path, *a, **k):
+            st = real(path, *a, **k)
+            if os.path.dirname(os.path.abspath(os.fspath(path))) == base and os.path.basename(os.fspath(path)).startswith(
+                    ("systemd-private-", "snap-private-tmp", "mine-locked")):
+                return St(st, uid)
+            return st
+        self._real = real
+        engine.os.lstat = lstat
+
+    def restore(self):
+        engine.os.lstat = self._real
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_private_folders_collapse_into_one_note(self):
+        for n in ("systemd-private-1-a.service-x", "systemd-private-2-b.service-y", "snap-private-tmp"):
+            d = self.d / n
+            d.mkdir(mode=0o700)
+            os.chmod(d, 0)
+        other = self.d / "mine-locked"          # belongs to us -> a real note, not collapsed
+        other.mkdir()
+        os.chmod(other, 0)
+        self.fake_owner(os.getuid() + 1)
+        try:
+            notes = []
+            engine.collect_files([str(self.d)], notes=notes)
+        finally:
+            self.restore()
+            for p in self.d.iterdir():
+                os.chmod(p, 0o700)
+        joined = "\n".join(notes)
+        self.assertIn("3 system-private folders skipped (normal)", joined)
+        self.assertNotIn("systemd-private-1", joined)
+        self.assertIn("mine-locked", joined)
+        self.assertEqual(sum(1 for n in notes if "system-private" in n), 1)
+
+    def test_own_private_looking_folder_is_not_collapsed(self):
+        d = self.d / "systemd-private-mine"
+        d.mkdir()
+        self.assertFalse(engine.is_private_system_dir(str(d)))
+        self.assertEqual(engine.private_folder_note(1), "1 system-private folder skipped (normal)")
+        self.assertEqual(engine.private_folder_note(10), "10 system-private folders skipped (normal)")
+
+
+class T91OpenSSL(unittest.TestCase):
+    """The YARA module must use the current OpenSSL 3.x, not the end-of-life 1.1.1."""
+
+    def module(self):
+        import yara
+        return Path(yara.__file__)
+
+    def test_yara_module_needs_no_separate_openssl_library(self):
+        m = self.module()
+        r = subprocess.run(["readelf", "-d", str(m)], capture_output=True, text=True).stdout
+        needed = [l for l in r.splitlines() if "NEEDED" in l]
+        self.assertFalse([l for l in needed if "crypto" in l or "libssl" in l], needed)
+        self.assertFalse(list(m.parent.glob("yara_python.libs/*crypto*")))
+
+    def test_openssl_in_yara_module_is_3x(self):
+        data = self.module().read_bytes()
+        self.assertNotIn(b"OpenSSL 1.1.1", data)
+        self.assertIn(b"3.5.10", data)
+
+    def test_hash_and_pe_modules_work(self):
+        import yara
+        rules = yara.compile(source='import "hash"\nimport "pe"\n'
+                             'rule h { condition: hash.md5(0, filesize) == "x" or pe.is_signed }')
+        self.assertEqual(len(list(rules)), 1)
 
 
 if __name__ == "__main__":
