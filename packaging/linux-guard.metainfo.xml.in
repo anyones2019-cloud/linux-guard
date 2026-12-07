@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.@OWNER_LC@.LinuxGuard</id>
+  <name>Linux Guard</name>
+  <summary>Virus scanner, Downloads watch and firewall helper built on ClamAV</summary>
+  <developer id="io.github.@OWNER_LC@">
+    <name>David Watters</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-only</project_license>
+  <description>
+    <p>
+      Linux Guard is a desktop front end for the ClamAV virus scanner. It scans files and folders on request,
+      watches your Downloads folder and scans new files, and checks attachments in mail stored by Thunderbird,
+      KMail and Evolution.
+    </p>
+    <p>
+      Detected files are moved to a locked quarantine. Zip and tar archives and emails are cleaned where possible.
+      Clean files are only ever read, never changed.
+    </p>
+    <p>
+      It also uses the Linux Malware Detect signatures and the YARA Forge rules, and it can switch the firewalld
+      default zone to a stricter one if you ask it to (this asks for your password and can be undone).
+    </p>
+    <p>
+      Linux Guard is not an official ClamAV, Cisco Talos, Linux Malware Detect or YARA product. No scanner finds
+      everything, and this program cannot stop a flood of traffic from reaching your internet connection.
+    </p>
+  </description>
+  <launchable type="desktop-id">linux-guard.desktop</launchable>
+  <url type="homepage">https://github.com/@OWNER@/linux-guard</url>
+  <url type="bugtracker">https://github.com/@OWNER@/linux-guard/issues</url>
+  <categories>
+    <category>System</category>
+    <category>Security</category>
+  </categories>
+  <keywords>
+    <keyword>antivirus</keyword>
+    <keyword>malware</keyword>
+    <keyword>clamav</keyword>
+    <keyword>firewall</keyword>
+  </keywords>
+  <provides>
+    <binary>linux-guard</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.2" date="2026-12-07">
+      <description>
+        <p>Virus signatures are refreshed before scans, scans no longer report a blank error for unreadable files,
+        uninstall now restores the firewall, and many smaller fixes.</p>
+      </description>
+    </release>
+    <release version="1.0.1" date="2026-12-06"/>
+    <release version="1.0.0" date="2026-12-06"/>
+  </releases>
+</component>

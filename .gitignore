@@ -1,0 +1,13 @@
+# build and download caches (rebuildable)
+/build-stage/
+/out-appimage/
+/dl/
+/work/
+/tools/
+/release-src/*.tar.*
+/release-src/*.tgz
+__pycache__/
+*.pyc
+*.AppImage
+*.zsync
+/release-assets/

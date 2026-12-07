@@ -1,0 +1,251 @@
+# Linux Guard
+
+Linux Guard is a small desktop program for scanning for malware on Linux. It puts a window
+and a few command line tools around the ClamAV scanner, watches your Downloads folder, checks
+attachments in mail stored on your computer, and can switch firewalld to a stricter setting.
+
+It is one AppImage. Nothing has to be installed with a package manager, so it works on
+immutable systems such as Fedora Kinoite and Bazzite. I wrote it for my own laptop (Fedora
+Kinoite, KDE Plasma, Wayland), so that is the system it has been tested on most.
+
+Linux Guard is not made by, or endorsed by, Cisco, Cisco Talos, R-fx Networks or the YARA
+authors. ClamAV is a trademark of Cisco.
+
+## What it does
+
+- Scans files and folders with ClamAV. It also loads the Linux Malware Detect signatures into
+  ClamAV and applies the YARA Forge "core" rules.
+- Refreshes the virus signatures before a scan, if they are older than an hour (you can change
+  that or turn it off). If you are offline, or the mirror says "wait", it scans with the
+  signatures it already has.
+- Watches Downloads (inotify) and scans new files a few seconds after they finish downloading.
+- Checks email attachments in Thunderbird, KMail and Evolution mail folders.
+- Moves detected files to a locked quarantine, cleans zip/tar archives and emails where it can,
+  and stops running copies of a detected program (your own processes only).
+- Can harden the firewall by switching firewalld to a "linux-guard" zone that drops uninvited
+  incoming traffic. This needs your password and can be undone.
+
+It only reads files while scanning. Clean files are never changed, moved or re-saved.
+
+## What it does not do
+
+- No scanner finds everything. ClamAV catches less than the big commercial engines, and new
+  malware is not in the signatures yet.
+- There is no on-access blocking. Files are checked when they land in Downloads or when you
+  scan them.
+- It cannot stop a DDoS. A flood of traffic fills your internet line before it reaches your
+  computer, and only your internet provider can deal with that. The firewall step only makes
+  the computer ignore port scans and junk that does arrive.
+- No rootkit scanner, and RAR archives are not opened (see "Third-party software" below).
+
+## Install
+
+You need an x86_64 Linux system that meets the Requirements below and, for the window, a
+desktop session. Download `Linux-Guard-x86_64.AppImage` from the Releases page.
+
+```bash
+chmod +x Linux-Guard-x86_64.AppImage
+./Linux-Guard-x86_64.AppImage install
+```
+
+`install` copies the file to `~/Applications`, adds a menu entry and turns on the update timer.
+After that, open "Linux Guard" from the application menu.
+
+The first scan downloads the virus signatures (a few hundred MB), so it needs an internet
+connection once. Nothing is bundled in the AppImage. The window opens and works offline; it
+just has no signatures to scan with until the first download.
+
+If you use Gear Lever, open the AppImage with it instead. Gear Lever moves the file to
+`~/AppImages` and makes the menu entry. Linux Guard notices that and does not add a second
+entry or copy itself again. Run `~/AppImages/<name> install` once if you also want the
+Downloads watch and the update timer; it leaves the file where Gear Lever put it.
+
+KDE Discover does not manage AppImages on Fedora Atomic desktops or Bazzite, so use the
+terminal or Gear Lever for installing and updating.
+
+## Upgrade
+
+- With Gear Lever or AppImageUpdate: the AppImage carries its update information (GitHub
+  Releases, zsync), so "Update" in Gear Lever downloads only what changed.
+- By hand: download the new AppImage, make it executable and run `./Linux-Guard-x86_64.AppImage install`.
+  The old copy is replaced, and your signatures, settings and quarantine are kept.
+
+Check the version with `Linux-Guard-x86_64.AppImage status` or `... version`.
+
+## Uninstall
+
+Run Uninstall inside the app first, before deleting the AppImage (in the window: "Uninstall...";
+in a terminal: `Linux-Guard-x86_64.AppImage uninstall`). It:
+
+- stops and removes the Downloads watch and the update timer,
+- removes the menu entry and desktop icon,
+- puts firewalld back to the default zone it had before and deletes the "linux-guard" zone
+  (asks for your password; if that fails it prints the commands to run yourself).
+
+Options for the terminal command:
+
+- `--remove-app` also deletes the installed AppImage file.
+- `--purge` also deletes signatures, settings, the log and the quarantine. Files that are still
+  in quarantine are deleted with it.
+- `--keep-firewall` leaves the firewall alone.
+- `--yes` skips the question.
+
+If you delete the AppImage (for example in Gear Lever) without running Uninstall, the leftover
+background services do nothing and do not fail (they check that the file exists). The firewall
+stays as it was; to put it back by hand:
+
+```bash
+sudo firewall-cmd --set-default-zone=FedoraWorkstation
+sudo firewall-cmd --permanent --delete-zone=linux-guard
+sudo rm -f /etc/sysctl.d/90-linux-guard.conf
+sudo firewall-cmd --reload
+```
+
+Use `public` instead of `FedoraWorkstation` if your system does not have that zone. To remove
+the leftover services:
+
+```bash
+systemctl --user disable --now linux-guard-watch.service linux-guard-update.timer
+rm -f ~/.config/systemd/user/linux-guard-*
+rm -rf ~/.local/share/linux-guard ~/.config/linux-guard
+```
+
+## What happens when something is found
+
+1. Scanning only reads files.
+2. If a running program of yours uses the file, it is stopped (SIGTERM, then SIGKILL). Programs
+   owned by another user, for example root, are only reported. Startup entries that would start
+   it again (KDE autostart, systemd user units, crontab) are disabled only after you confirm.
+   They are renamed, so this can be undone.
+3. The file is moved into `quarantine/<id>/data`. It is XOR-scrambled and has mode 000, so it
+   cannot run. A `meta.json` sits next to it.
+4. For emails and zip/tar archives, a cleaned copy is made without the infected part. The copy
+   is scanned again and only put back if it is clean. The original stays in quarantine.
+5. Other infected files cannot be disinfected. They stay in quarantine and are deleted after a
+   grace period (7 days by default; immediately, 1, 7, 30 days or never are the choices). You
+   can restore a false alarm from the Quarantine tab until then.
+
+YARA-only matches are called "suspicious". By default they only produce a warning and are never
+deleted automatically.
+
+Everything is written to a log (`log` on the command line, or the Activity tab).
+
+## Commands
+
+Without a command the AppImage opens the window.
+
+```
+scan [paths] [--report-only] [--no-yara] [--no-update]
+quick [--no-update]            Downloads and the places malware hides to start itself
+full [--no-update]             your home folder (caches and Steam game libraries are skipped)
+update [--quiet] [--auto]      refresh signatures now
+watch on|off|status
+email [--full] [--client X] [--no-update]
+quarantine list|restore ID|delete ID|purge|delete-all|clear-false
+firewall harden [--steam-lan]|status|undo|check
+checkup [--no-update]
+startup, test, status, log, gui, menu, version
+settings [key value]           e.g. settings update-interval 120, settings scan-update off
+install, install-desktop, uninstall [--purge] [--remove-app] [--keep-firewall] [--yes]
+```
+
+Data is in `~/.local/share/linux-guard/` (signatures, quarantine, log, state). Settings are in
+`~/.config/linux-guard/config.json`.
+
+## Signature updates
+
+`freshclam` is used for the ClamAV signatures, so the usual ClamAV mirror rules apply. Linux
+Guard only refreshes before a scan when the last good refresh is older than the interval
+(default 60 minutes), makes a single attempt, and backs off for 30 minutes after a failure and
+for 6 hours after the mirror answers with a rate limit. Linux Malware Detect signatures come from
+cdn.rfxn.com (sha256 checked) and the YARA Forge rules from their GitHub release. The timer
+runs `update --auto` every 6 hours; it follows the same rules.
+
+## Email
+
+`settings email auto|thunderbird|kmail|evolution|none`
+
+- Thunderbird `Mail/` folders (local and POP) can be cleaned. Close Thunderbird first, because
+  mbox files are rewritten. A backup goes to quarantine and the `.msf` index is removed so
+  Thunderbird rebuilds it.
+- Thunderbird `ImapMail/` is a copy of mail on the server, so it is report-only.
+- KMail `local-mail` maildirs can be cleaned. The Akonadi cache is report-only.
+- Evolution local maildirs can be cleaned. Its IMAP cache is report-only.
+- Flatpak and Snap locations of Thunderbird and KMail are covered.
+- Webmail stays on the provider's servers. Attachments you save go to Downloads, which the
+  watch scans.
+
+## Firewall
+
+`firewall harden` asks for your password (pkexec, or sudo in a terminal) and then:
+
+- creates a `linux-guard` zone with target DROP;
+- keeps dhcpv6-client and mdns, and KDE Connect if `~/.config/kdeconnect` exists;
+- allows Steam Remote Play only with `--steam-lan`;
+- limits ping replies and keeps the ICMPv6 messages IPv6 needs;
+- logs dropped unicast packets;
+- writes `/etc/sysctl.d/90-linux-guard.conf` (syncookies, no redirects, no source routing,
+  ignore broadcast pings);
+- makes the zone the default and moves active NetworkManager connections that had an explicit
+  zone into it.
+
+It remembers the previous default zone, log setting, connection zones and kernel values.
+`firewall undo` (and Uninstall) puts them back and deletes the zone. If the previous zone was
+never recorded (a very early install), it falls back to `FedoraWorkstation`, then `public`.
+
+Outgoing traffic is not touched, so games, Steam and the web keep working. `firewall check`
+tests that a few common hosts can still be reached.
+
+## Requirements
+
+- x86_64 with glibc 2.34 or newer and the libstdc++ from GCC 11 or newer. That is Ubuntu 22.04,
+  Debian 12, Fedora 35 and anything newer. Ubuntu 20.04 and Debian 11 are too old.
+- The usual desktop libraries on the host (OpenGL, fontconfig, libxkbcommon, DBus); any normal
+  desktop install has them.
+- FUSE support for AppImages (the `fusermount` helper and `/dev/fuse`, present on normal desktop
+  installs), or run with `APPIMAGE_EXTRACT_AND_RUN=1`.
+- For the window: a Wayland or X11 session. Wayland is used when available.
+- Optional: firewalld and polkit (`pkexec`) for the firewall step; systemd user services for
+  the Downloads watch and the update timer.
+- About 1 GB of RAM while scanning (ClamAV loads its signatures each time, 10 to 20 seconds).
+
+## Third-party software
+
+Linux Guard (GPL-2.0-only) runs these programs. They keep their own licences, the texts are in
+`licenses/` and inside the AppImage under `usr/share/licenses/linux-guard/`.
+
+- ClamAV 1.5.5, official Linux build from Cisco Talos (GPL-2.0, with several bundled
+  libraries; see `licenses/clamav/`). The UnRAR library that ClamAV can use for RAR archives
+  is not included, because its licence is not free software.
+- PySide6 and Qt 6.12.1 (used here under the GPL-2.0-only option of their licence).
+- Python 3.12 (python-build-standalone) and yara-python 4.5.4 with YARA 4.5.4 (BSD-3-Clause).
+- Linux Malware Detect signatures (GPL-2.0) and YARA Forge rules are downloaded when you
+  update. They are not part of the AppImage.
+
+See `THIRD-PARTY-NOTICES.md`, `CREDITS.md` and `SOURCE-OFFER.md`. The matching source code of
+the GPL components is attached to every release.
+
+## Build and test
+
+- `./build-appimage.sh` builds the AppImage. `BUNDLE_DB=0` builds without signatures (this is
+  what is published). `LG_GH_OWNER=yourname` sets the GitHub account used in the update
+  information. It needs `appimagetool` and, for the `.zsync` file, `zsyncmake`.
+- `tests/run-tests.sh` runs the tests against the real ClamAV engine. The only "malware" used
+  is the EICAR test string, and it is built when the tests run, never stored in the repository.
+- `./dev-run.sh <command>` runs from source with a throw-away HOME.
+
+## No warranty
+
+This program is free software under the GNU General Public License, version 2 only. It comes
+with no warranty of any kind. See `LICENSE`. Quarantine and delete actions can remove files
+you wanted to keep; check the quarantine before the grace period ends.
+
+## Credits
+
+Built by David Watters with help from an AI assistant (Ada). David tests and maintains it.
+
+ClamAV is by Cisco Talos, Linux
+Malware Detect by R-fx Networks (Ryan MacDonald), YARA by VirusTotal and the YARA authors.
+More in `CREDITS.md`.
+
+Security issues: see `SECURITY.md`.
