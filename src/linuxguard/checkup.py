@@ -11,7 +11,7 @@ from . import engine, firewall, watch
 HIDING_PLACES = [HOME / ".config/autostart", HOME / ".local/bin", HOME / "bin", HOME / ".config/systemd/user",
                  HOME / ".local/share/applications", HOME / ".bashrc", HOME / ".bash_profile", HOME / ".profile",
                  Path("/tmp"), Path("/var/tmp"), Path("/dev/shm")]
-OWN_UNITS = {watch.WATCH_UNIT, watch.UPD_SERVICE, watch.UPD_TIMER}
+OWN_UNITS = set(watch.ALL_UNITS)
 
 
 def quick_targets():

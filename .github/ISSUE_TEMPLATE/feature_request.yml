@@ -1,0 +1,32 @@
+name: Feature request
+description: An idea for something Linux Guard could do
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like Linux Guard to do?
+      description: Describe what you are trying to achieve, not only the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: How would you use it? What do you do at the moment instead?
+    validations:
+      required: false
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distribution and desktop
+      placeholder: "Fedora Kinoite 43, KDE Plasma 6.5"
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Links, screenshots, how other programs do it.
+    validations:
+      required: false

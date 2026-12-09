@@ -5,7 +5,8 @@ automatic signature updates."""
 import os, shutil, stat
 from pathlib import Path
 
-from .common import HOME, DATA, CONF_DIR, ensure_dirs, log_action, run, appimage_path, _xdg
+from .common import (HOME, DATA, CONF_DIR, ensure_dirs, log_action, run, appimage_path, load_config, read_state,
+                     write_state, _xdg)
 from . import engine, watch, firewall
 
 APPS_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "applications"
@@ -58,9 +59,7 @@ def install_desktop(exe=None, desktop_icon=True):
         return []
     APPS_DIR.mkdir(parents=True, exist_ok=True)
     ICON_DIR.mkdir(parents=True, exist_ok=True)
-    icon = os.environ.get("LG_ICON")
-    if icon and os.path.exists(icon):
-        shutil.copyfile(icon, ICON_DIR / (ICON_NAME + ".png"))
+    install_icons()
     DESKTOP_FILE.write_text(desktop_entry(exe))
     done = [str(DESKTOP_FILE)]
     if desktop_icon:
@@ -73,6 +72,67 @@ def install_desktop(exe=None, desktop_icon=True):
     migrate_old_menu_entries()             # remove/rename entries and icons left by 1.0.0 - 1.0.3
     _refresh_menus()
     log_action("menu-entry", detail=", ".join(done))
+    return done
+
+
+def _same_file(a, b):
+    try:
+        return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def icons_outdated():
+    """True if the icon in the user's icon folder is not the one this AppImage carries
+    (for example the shield icon of 1.0.4 after an update to 1.0.5)."""
+    src = os.environ.get("LG_ICON_DIR")
+    if not src:
+        return False
+    new = Path(src) / "256x256" / "apps" / (ICON_NAME + ".png")
+    old = ICON_DIR / (ICON_NAME + ".png")
+    return new.is_file() and old.exists() and not _same_file(new, old)
+
+
+def refresh_icon_caches():
+    """Make the desktop pick up a changed icon: GTK's cache for the user's hicolor folder (if it
+    has one), the folder's time stamp (watched by Qt/KDE) and KDE's icon cache file, which is
+    rebuilt the next time a program starts. The panel / menu that is already running may keep
+    the old picture until you log in again."""
+    base = ICON_DIR.parent.parent
+    try:
+        os.utime(base)
+    except OSError:
+        pass
+    if (base / "index.theme").exists() and shutil.which("gtk-update-icon-cache"):
+        run(["gtk-update-icon-cache", "-f", "-t", str(base)], timeout=60)
+    for f in (HOME / ".cache").glob("icon-cache.kcache"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def install_icons():
+    """Copy the app icon into the user's icon theme folder: every size the AppImage carries
+    (LG_ICON_DIR, 1.0.5 and later), otherwise the single 256 px icon (LG_ICON)."""
+    base = ICON_DIR.parent.parent                       # .../icons/hicolor
+    done = []
+    src = os.environ.get("LG_ICON_DIR")
+    if src and os.path.isdir(src):
+        for d in sorted(Path(src).glob("*/apps")):
+            f = d / (ICON_NAME + ".png")
+            if f.is_file():
+                dst = base / d.parent.name / "apps"
+                dst.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, dst / f.name)
+                done.append(d.parent.name)
+    icon = os.environ.get("LG_ICON")
+    if "256x256" not in done and icon and os.path.exists(icon):
+        ICON_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icon, ICON_DIR / (ICON_NAME + ".png"))
+        done.append("256x256")
+    if done:
+        refresh_icon_caches()
     return done
 
 
@@ -225,6 +285,13 @@ def install(out=print):
     out("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
     if was_watching:
         watch.systemctl("restart", watch.WATCH_UNIT)
+    cfg = load_config()
+    if watch.media_wanted(cfg):
+        ok, msg = watch.media_on()
+        out("USB drive and disc scanning: " + ("ON" if ok else "could not be turned on: " + msg))
+    if cfg.get("schedule", "off") != "off":
+        ok, msg = watch.schedule_apply(cfg)
+        out("Scheduled scan (" + watch.schedule_text(cfg) + "): " + ("ON" if ok else "could not be turned on: " + msg))
     log_action("installed", dst)
     return dst
 
@@ -257,21 +324,39 @@ def reconcile():
                 log_action("menu-entry", detail=f"duplicate removed, Gear Lever entry {gl.name} is used")
         elif not gl:
             migrate_old_menu_entries()        # 1.0.0 - 1.0.3 menu entry / icon -> new app ID
+            if icons_outdated() and DESKTOP_FILE.exists():
+                install_icons()               # new icon after an update (1.0.5: the knight penguin)
+                _refresh_menus()
+                log_action("icon-updated")
         if not cur or not cur.exists():
             return
+        _enable_media_after_upgrade()
         old = watch.unit_exe()
         if old and not os.path.exists(old) and str(old) != str(cur) and (
                 gl or watch.is_gearlever_managed(cur) or str(cur) == str(watch.INSTALL_PATH)):
-            active = watch.unit_state(watch.WATCH_UNIT)[0] == "active"
+            active = [u for u in (watch.WATCH_UNIT, watch.MEDIA_UNIT) if watch.unit_state(u)[0] == "active"]
             watch._write_units(cur)
-            if active:
-                watch.systemctl("restart", watch.WATCH_UNIT)
+            for u in active:
+                watch.systemctl("restart", u)
             log_action("units-repointed", detail=f"{old} -> {cur}")
     except Exception as e:
         try:
             log_action("reconcile-error", detail=str(e))
         except Exception:
             pass
+
+
+def _enable_media_after_upgrade():
+    """Once, after an update to 1.0.5: if the Downloads watch is on, turn the USB / disc scan on too
+    (unless it was switched off in the settings)."""
+    if read_state("media_upgrade.json"):
+        return
+    write_state("media_upgrade.json", {"done": True})
+    if (watch.UNIT_DIR / watch.MEDIA_UNIT).exists() or not watch.media_wanted():
+        return
+    if watch.unit_state(watch.WATCH_UNIT)[1] == "enabled" and watch.exe_for_units():
+        ok, _msg = watch.media_on()
+        log_action("media-on", detail="turned on with the Downloads watch after the update" if ok else "could not turn on")
 
 
 def firewall_needs_restore():
@@ -288,9 +373,9 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
     """Remove everything Linux Guard added. Returns a list of things that still need doing by hand.
     Order matters: the firewall is put back first (it needs the saved settings), purge comes last."""
     todo = []
-    for u in (watch.WATCH_UNIT, watch.UPD_TIMER):
+    for u in (watch.WATCH_UNIT, watch.UPD_TIMER, watch.SCAN_TIMER, watch.MEDIA_UNIT):
         watch.systemctl("disable", "--now", u)
-    for u in (watch.WATCH_UNIT, watch.UPD_SERVICE, watch.UPD_TIMER):
+    for u in watch.ALL_UNITS:
         p = watch.UNIT_DIR / u
         if p.exists():
             p.unlink()

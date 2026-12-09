@@ -15,7 +15,7 @@ os.environ.setdefault("LG_CLAM_DIR", os.path.join(W, "work/clamav"))
 os.environ.setdefault("LG_BUNDLED_DB", os.path.join(W, "work/bundled-db"))
 sys.path.insert(0, os.path.join(W, "src"))
 
-from linuxguard import common, engine, quarantine, emailscan, firewall, watch, killer, cli  # noqa: E402
+from linuxguard import common, engine, quarantine, emailscan, firewall, watch, killer, cli, media, checkup  # noqa: E402
 
 def _cleanup_home():
     for r, dirs, files in os.walk(TMP_HOME):
@@ -872,9 +872,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.4")
+        self.assertEqual(linuxguard.__version__, "1.0.5")
         lines = cli.status_lines()
-        self.assertIn("1.0.4", lines[0])
+        self.assertIn("1.0.5", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -930,7 +930,7 @@ class T84InstallUninstall(unittest.TestCase):
         for f in (self.app, self.gl_desktop, self.desktop.DESKTOP_FILE, watch.INSTALL_PATH):
             if f.exists():
                 f.unlink()
-        for u in (watch.WATCH_UNIT, watch.UPD_SERVICE, watch.UPD_TIMER):
+        for u in watch.ALL_UNITS:
             (watch.UNIT_DIR / u).unlink(missing_ok=True)
 
     def make_gl_entry(self):
@@ -1286,6 +1286,650 @@ class T92AppId(unittest.TestCase):
         self.assertTrue(gl.exists())
         self.assertFalse(old.exists())
         self.assertFalse((self.apps / self.desktop.DESKTOP_NAME).exists())
+
+
+
+class _UnitMock:
+    """systemctl recorded instead of run; APPIMAGE points at the installed copy."""
+    def setUp(self):
+        reset()
+        self.calls = []
+        self._sc = watch.systemctl
+        watch.systemctl = lambda *a: (self.calls.append(a), common.run(["true"]))[1]
+        self._env = os.environ.get("APPIMAGE")
+        watch.INSTALL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        watch.INSTALL_PATH.write_bytes(b"x")
+        os.environ["APPIMAGE"] = str(watch.INSTALL_PATH)
+        watch.UNIT_DIR.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        watch.systemctl = self._sc
+        if self._env is None:
+            os.environ.pop("APPIMAGE", None)
+        else:
+            os.environ["APPIMAGE"] = self._env
+        watch.INSTALL_PATH.unlink(missing_ok=True)
+        for u in watch.ALL_UNITS:
+            (watch.UNIT_DIR / u).unlink(missing_ok=True)
+        from linuxguard import lock
+        lock.LOCK_FILE.unlink(missing_ok=True)
+
+
+def quiet(fn, *a, stdin=None):
+    import io, contextlib
+    out = io.StringIO()
+    old = sys.stdin
+    if stdin is not None:
+        sys.stdin = io.StringIO(stdin)
+    try:
+        with contextlib.redirect_stdout(out):
+            rc = fn(*a)
+    finally:
+        sys.stdin = old
+    return rc, out.getvalue()
+
+
+class T93Schedule(_UnitMock, unittest.TestCase):
+    def test_on_calendar_values(self):
+        c = dict(common.DEFAULTS, schedule_time="07:05")
+        want = {"off": None, "daily": "*-*-* 07:05:00", "weekly": "Mon *-*-* 07:05:00",
+                "monthly": "*-*-01 07:05:00", "yearly": "*-01-01 07:05:00"}
+        for how, cal in want.items():
+            c["schedule"] = how
+            self.assertEqual(watch.on_calendar(c), cal)
+        c.update(schedule="weekly", schedule_weekday="Sun")
+        self.assertEqual(watch.on_calendar(c), "Sun *-*-* 07:05:00")
+        self.assertIn("every Sun at 07:05", watch.schedule_text(c))
+
+    def test_bad_schedule_config_falls_back(self):
+        set_cfg(schedule="hourly", schedule_type="huge", schedule_time="25:99", schedule_weekday="Funday",
+                media_scan_type=3, media_usb="yes")
+        c = common.load_config()
+        self.assertEqual((c["schedule"], c["schedule_type"], c["schedule_time"], c["schedule_weekday"]),
+                         ("off", "quick", "12:30", "Mon"))
+        self.assertEqual(c["media_scan_type"], "quick")
+        self.assertIs(c["media_usb"], True)
+        self.assertTrue(common.valid_time("9:30") and common.valid_time("23:59"))
+        self.assertFalse(common.valid_time("24:00") or common.valid_time("12:5") or common.valid_time(None))
+
+    def test_units_include_scan_and_media(self):
+        exe = common.HOME / "My Apps 50%" / "LG.AppImage"
+        watch._write_units(exe, dict(common.DEFAULTS, schedule="monthly", schedule_time="03:00"))
+        svc = (watch.UNIT_DIR / watch.SCAN_SERVICE).read_text()
+        tmr = (watch.UNIT_DIR / watch.SCAN_TIMER).read_text()
+        med = (watch.UNIT_DIR / watch.MEDIA_UNIT).read_text()
+        self.assertIn("scheduled-scan", svc)
+        self.assertIn("OnCalendar=*-*-01 03:00:00", tmr)
+        self.assertIn("Persistent=true", tmr)
+        self.assertIn("media-run", med)
+        for t in (svc, med):
+            self.assertIn("ConditionPathExists=", t)
+            self.assertIn("50%%", t)
+
+    def test_cli_schedule_turns_timer_on_and_off(self):
+        rc, out = quiet(cli.main, ["schedule", "weekly", "--type", "full", "--time", "19:00", "--day", "sun"])
+        self.assertEqual(rc, 0, out)
+        c = common.load_config()
+        self.assertEqual((c["schedule"], c["schedule_type"], c["schedule_time"], c["schedule_weekday"]),
+                         ("weekly", "full", "19:00", "Sun"))
+        self.assertIn("OnCalendar=Sun *-*-* 19:00:00", (watch.UNIT_DIR / watch.SCAN_TIMER).read_text())
+        self.assertIn(("enable", watch.SCAN_TIMER), self.calls)
+        self.assertIn(("restart", watch.SCAN_TIMER), self.calls)
+        rc, out = quiet(cli.main, ["schedule", "off"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(("disable", "--now", watch.SCAN_TIMER), self.calls)
+        self.assertEqual(common.load_config()["schedule"], "off")
+
+    def test_cli_schedule_validation(self):
+        self.assertEqual(quiet(cli.main, ["schedule", "daily", "--time", "9pm"])[0], 2)
+        self.assertEqual(quiet(cli.main, ["schedule", "weekly", "--day", "Someday"])[0], 2)
+        self.assertEqual(common.load_config()["schedule"], "off")
+
+    def test_scheduled_scan_finds_eicar_and_notifies(self):
+        set_cfg(schedule="daily", schedule_type="quick", update_before_scan=False)
+        engine.seed_from_bundle()
+        dl = common.downloads_dir()
+        dl.mkdir(parents=True, exist_ok=True)
+        bad = dl / "sched-eicar.com"
+        bad.write_bytes(EICAR)
+        seen = []
+        old_cli, old_q, old_t = cli.notify, quarantine.notify, checkup.quick_targets
+        cli.notify = quarantine.notify = lambda t, b, u="normal": seen.append((t, b, u))
+        checkup.quick_targets = lambda: [str(dl)]          # the real list includes /tmp, which can be huge
+        try:
+            rc, out = quiet(cli.main, ["scheduled-scan"])
+        finally:
+            cli.notify, quarantine.notify, checkup.quick_targets = old_cli, old_q, old_t
+        self.assertEqual(rc, 1, out)
+        self.assertFalse(bad.exists())
+        text = " ".join(t + " " + b for t, b, _u in seen)
+        self.assertIn("Scheduled quick scan started", text)
+        self.assertIn("threat", text)
+        last = common.read_state("last_scheduled_scan.json")
+        self.assertEqual(last["found"], 1)
+
+    def test_uninstall_removes_new_units(self):
+        from linuxguard import desktop
+        watch._write_units(watch.INSTALL_PATH)
+        desktop.uninstall(out=lambda *a: None, restore_firewall=False)
+        for u in watch.ALL_UNITS:
+            self.assertFalse((watch.UNIT_DIR / u).exists(), u)
+        self.assertIn(("disable", "--now", watch.MEDIA_UNIT), self.calls)
+        self.assertIn(("disable", "--now", watch.SCAN_TIMER), self.calls)
+
+    def test_checkup_knows_our_units(self):
+        self.assertTrue(set(watch.ALL_UNITS) <= checkup.OWN_UNITS)
+
+
+def fake_sysfs():
+    """A /sys/class/block look-alike: USB stick sdb (+sdb1), internal nvme, DVD sr0, SD card mmcblk0,
+    and an encrypted USB volume dm-0 on sdc1."""
+    root = Path(tempfile.mkdtemp())
+    dev = root / "devices"
+    blk = root / "class_block"
+    blk.mkdir()
+
+    def disk(path, name, parts=(), size="1000", extra=None):
+        d = dev / path / name
+        d.mkdir(parents=True)
+        (d / "size").write_text(size)
+        for k, v in (extra or {}).items():
+            (d / k).parent.mkdir(parents=True, exist_ok=True)
+            (d / k).write_text(v)
+        os.symlink(d, blk / name)
+        for p in parts:
+            (d / p).mkdir()
+            (d / p / "partition").write_text("1")
+            (d / p / "size").write_text("900")
+            os.symlink(d / p, blk / p)
+        return d
+    disk("pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host6/target6:0:0/6:0:0:0/block", "sdb", ["sdb1"],
+         extra={"removable": "1"})
+    disk("pci0000:00/0000:00:14.0/usb2/2-2/2-2:1.0/host7/target7:0:0/7:0:0:0/block", "sdc", ["sdc1"])
+    disk("pci0000:00/0000:00:1d.0/nvme/nvme0/block", "nvme0n1", ["nvme0n1p1"], extra={"removable": "0"})
+    disk("pci0000:00/0000:00:17.0/ata2/host1/target1:0:0/1:0:0:0/block", "sr0", size="0",
+         extra={"device/type": "5", "removable": "1"})
+    disk("pci0000:00/0000:00:1c.0/mmc_host/mmc0/mmc0:aaaa/block", "mmcblk0", ["mmcblk0p1"],
+         extra={"removable": "0", "device/type": "SD"})
+    dm = disk("virtual/block", "dm-0")
+    (dm / "slaves").mkdir()
+    os.symlink(blk / "sdc1", dm / "slaves" / "sdc1")
+    disk("virtual/block", "loop3")
+    return root, str(blk)
+
+
+class T94Media(unittest.TestCase):
+    def setUp(self):
+        reset()
+        self.root, self.sysb = fake_sysfs()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_device_kinds(self):
+        k = lambda n: media.device_kind(n, self.sysb)  # noqa: E731
+        self.assertEqual(k("sdb1"), "usb")             # USB-A or USB-C: same USB bus in sysfs
+        self.assertEqual(k("sdb"), "usb")
+        self.assertEqual(k("dm-0"), "usb")             # encrypted stick: followed to sdc1
+        self.assertEqual(k("sr0"), "optical")
+        self.assertEqual(k("mmcblk0p1"), "card")
+        self.assertIsNone(k("nvme0n1p1"))
+        self.assertIsNone(k("loop3"))
+        self.assertIsNone(k("nonexistent"))
+
+    def test_removable_mounts_respect_settings_and_skip_others(self):
+        rows = [("21", "/", "btrfs", "/dev/nvme0n1p1"),
+                ("40", "/run/media/u/STICK", "vfat", "/dev/sdb1"),
+                ("41", "/run/media/u/STICK", "vfat", "/dev/sdb1"),           # same place twice: once
+                ("42", "/run/media/u/DVD", "iso9660", "/dev/sr0"),
+                ("43", "/run/media/u/SD", "exfat", "/dev/mmcblk0p1"),
+                ("44", "/tmp/.mount_LinuxGabc", "fuse.AppImage", "/dev/sdb1"),
+                ("45", "/var/lib/snap", "squashfs", "/dev/loop3"),
+                ("46", "/run/media/u/SECRET", "ext4", "/dev/dm-0")]
+        names = lambda ms: sorted((m.kind, m.label) for m in ms)  # noqa: E731
+        c = dict(common.DEFAULTS)
+        got = media.removable_mounts(c, rows, self.sysb, boot="B")
+        self.assertEqual(names(got), [("card", "SD"), ("optical", "DVD"), ("usb", "SECRET"), ("usb", "STICK")])
+        self.assertTrue(all(m.key.startswith("B:") for m in got))
+        c["media_optical"] = False
+        self.assertNotIn("optical", [m.kind for m in media.removable_mounts(c, rows, self.sysb, boot="B")])
+        c.update(media_optical=True, media_usb=False)
+        self.assertEqual(names(media.removable_mounts(c, rows, self.sysb, boot="B")), [("optical", "DVD")])
+
+    def test_mountinfo_parser(self):
+        f = Path(self.root) / "mountinfo"
+        f.write_text("40 30 8:17 / /run/media/u/MY\\040STICK rw,nosuid shared:5 - vfat /dev/sdb1 rw,uid=1000\n"
+                     "41 30 0:5 / /proc rw - proc proc rw\n")
+        rows = media.mountinfo(str(f))
+        self.assertEqual(rows[0], ("40", "/run/media/u/MY STICK", "vfat", "/dev/sdb1"))
+        self.assertEqual(rows[1][2], "proc")
+
+    def test_plugged_but_not_mounted(self):
+        rows = [("40", "/run/media/u/STICK", "vfat", "/dev/sdb1")]
+        got = media.plugged_unmounted(rows, self.sysb)
+        self.assertNotIn("sdb", got)                   # mounted
+        self.assertEqual(got.get("mmcblk0"), "card")   # present, not mounted
+        self.assertNotIn("sr0", got)                   # drive without a disc (size 0)
+        self.assertNotIn("nvme0n1", got)
+
+    def test_quick_files_depth_cap_hidden_and_links(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "a/b/c/d").mkdir(parents=True)
+        for p in ("top.exe", ".hidden/autorun.sh", "a/1", "a/b/2", "a/b/c/3", "a/b/c/d/too-deep"):
+            (d / p).parent.mkdir(parents=True, exist_ok=True)
+            (d / p).write_bytes(CLEAN)
+        os.symlink("/etc/passwd", d / "link")
+        os.symlink(d, d / "a" / "loop")
+        files, big, capped = media.quick_files(str(d))
+        rel = sorted(os.path.relpath(f, d) for f in files)
+        self.assertEqual(rel, [".hidden/autorun.sh", "a/1", "a/b/2", "a/b/c/3", "top.exe"])
+        self.assertFalse(capped)
+        files, _b, capped = media.quick_files(str(d), cap=2)
+        self.assertEqual(len(files), 2)
+        self.assertTrue(capped)
+        shutil.rmtree(d)
+
+    def _drive(self):
+        d = Path(tempfile.mkdtemp(prefix="lg-stick-"))
+        (d / "docs").mkdir()
+        (d / "docs" / "notes.txt").write_bytes(CLEAN)
+        (d / "setup.exe").write_bytes(EICAR)
+        return d
+
+    def test_scan_mount_quarantines_and_notifies(self):
+        d = self._drive()
+        seen = []
+        m = media.Mount("B:40", str(d), "/dev/sdb1", "vfat", "usb", "sdb1")
+        res = media.scan_mount(m, log=lambda *a: None, notify_fn=lambda *a: seen.append(a), is_mounted=lambda p: True)
+        self.assertEqual(res.scanned, 2)
+        self.assertEqual([os.path.basename(x.path) for x in res.detections], ["setup.exe"])
+        self.assertFalse((d / "setup.exe").exists())
+        self.assertEqual((d / "docs" / "notes.txt").read_bytes(), CLEAN)
+        self.assertIn("Checking USB drive", seen[0][1])
+        self.assertTrue(any("threat on USB drive" in s[0] for s in seen))
+        self.assertTrue(any(r["action"] == "media-scan" for r in common.read_log(50)))
+        shutil.rmtree(d)
+
+    def test_scan_mount_full_and_clean_message(self):
+        d = self._drive()
+        (d / "setup.exe").write_bytes(CLEAN)
+        seen = []
+        m = media.Mount("B:42", str(d), "/dev/sr0", "iso9660", "optical", "sr0")
+        res = media.scan_mount(m, dict(common.load_config(), media_scan_type="full"), log=lambda *a: None,
+                               notify_fn=lambda *a: seen.append(a), is_mounted=lambda p: True)
+        self.assertFalse(res.detections)
+        self.assertIn("disc 'lg-stick", seen[-1][1])
+        self.assertIn("no threats found in 2", seen[-1][1])
+        shutil.rmtree(d)
+
+    def test_scan_stops_when_drive_is_pulled(self):
+        d = self._drive()
+        seen = []
+        m = media.Mount("B:40", str(d), "/dev/sdb1", "vfat", "usb", "sdb1")
+        media.scan_mount(m, log=lambda *a: None, notify_fn=lambda *a: seen.append(a), is_mounted=lambda p: False)
+        self.assertIn("removed before the check finished", seen[-1][1])
+        shutil.rmtree(d)
+
+    def test_watch_loop_scans_each_mount_once(self):
+        d = self._drive()
+        m = media.Mount(media.boot_id() + ":77", str(d), "/dev/sdb1", "vfat", "usb", "sdb1")
+        plan = [[], [m], [m], [m], [], [m], [m]]          # plugged, stays, pulled out, plugged again
+        state = {"i": 0, "scans": 0}
+        old = (media.removable_mounts, media.scan_mount, media.plugged_unmounted)
+        media.removable_mounts = lambda cfg, rows, boot=None: plan[min(state["i"], len(plan) - 1)]
+        media.scan_mount = lambda mm, cfg, log, nf: state.__setitem__("scans", state["scans"] + 1)
+        media.plugged_unmounted = lambda rows: {}
+
+        def stop():
+            state["i"] += 1
+            return state["i"] > len(plan)
+        try:
+            media.run_media(log=lambda *a: None, stop=stop, poll_ms=1, settle=0, notify_fn=lambda *a: None)
+        finally:
+            media.removable_mounts, media.scan_mount, media.plugged_unmounted = old
+        self.assertEqual(state["scans"], 2)
+        shutil.rmtree(d)
+
+    def test_cli_media_settings(self):
+        rc, out = quiet(cli.main, ["media", "type", "full"])
+        self.assertEqual(rc, 0, out)
+        rc, out = quiet(cli.main, ["media", "disc", "off"])
+        self.assertEqual(rc, 0, out)
+        c = common.load_config()
+        self.assertEqual((c["media_scan_type"], c["media_optical"], c["media_usb"]), ("full", False, True))
+        self.assertEqual(quiet(cli.main, ["media", "type", "huge"])[0], 2)
+        rc, out = quiet(cli.main, ["status"])
+        self.assertIn("USB / disc scan", out)
+        self.assertIn("Scheduled scan", out)
+
+
+class T95MasterPassword(_UnitMock, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from linuxguard import lock
+        self.lock = lock
+        lock.LOCK_FILE.unlink(missing_ok=True)
+
+    def test_set_verify_change_remove(self):
+        L = self.lock
+        self.assertFalse(L.is_set())
+        self.assertEqual(L.require("settings", lambda p: self.fail("must not ask")), (True, ""))
+        self.assertFalse(L.set_password("short")[0])
+        ok, _ = L.set_password("correct horse")
+        self.assertTrue(ok)
+        raw = L.LOCK_FILE.read_text()
+        self.assertNotIn("correct horse", raw)
+        self.assertEqual(oct(L.LOCK_FILE.stat().st_mode & 0o777), "0o600")
+        self.assertTrue(L.verify("correct horse"))
+        self.assertFalse(L.verify("Correct horse"))
+        self.assertFalse(L.set_password("new pass 1", current="wrong")[0])
+        self.assertTrue(L.set_password("new pass 1", current="correct horse")[0])
+        self.assertTrue(L.verify("new pass 1"))
+        self.assertFalse(L.remove("correct horse")[0])
+        self.assertTrue(L.remove("new pass 1")[0])
+        self.assertFalse(L.is_set())
+
+    def test_pause_after_wrong_tries(self):
+        L = self.lock
+        L.set_password("secret99")
+        for _ in range(L.MAX_TRIES):
+            self.assertFalse(L.verify("nope"))
+        self.assertGreater(L.paused_for(), 0)
+        self.assertFalse(L.verify("secret99"))            # even the right one waits
+        ok, msg = L.require("watch-off", lambda p: "secret99")
+        self.assertFalse(ok)
+        self.assertIn("Try again", msg)
+        common.write_state("lock.json", {"fails": 0})
+        self.assertTrue(L.verify("secret99"))
+
+    def test_cli_gates(self):
+        self.lock.set_password("secret99")
+        rc, out = quiet(cli.main, ["settings", "scan-update", "off"], stdin="wrong\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("Wrong master password", out)
+        self.assertTrue(common.load_config()["update_before_scan"])
+        rc, out = quiet(cli.main, ["settings", "scan-update", "off"], stdin="secret99\n")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(common.load_config()["update_before_scan"])
+        n = len(self.calls)
+        self.assertEqual(quiet(cli.main, ["watch", "off"], stdin="nope\n")[0], 1)
+        self.assertEqual(quiet(cli.main, ["updates", "off"], stdin="\n")[0], 1)
+        self.assertEqual(quiet(cli.main, ["media", "off"], stdin="")[0], 1)          # no input = cancelled
+        self.assertEqual(quiet(cli.main, ["schedule", "off"], stdin="x\n")[0], 1)
+        self.assertEqual(quiet(cli.main, ["uninstall", "--yes"], stdin="x\n")[0], 1)
+        self.assertEqual(quiet(cli.main, ["quarantine", "delete-all"], stdin="x\n")[0], 1)
+        self.assertFalse(any(c[0] in ("disable", "stop") for c in self.calls[n:]), self.calls[n:])
+        common.write_state("lock.json", {"fails": 0})
+        rc, out = quiet(cli.main, ["watch", "off"], stdin="secret99\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(("disable", "--now", watch.WATCH_UNIT), self.calls)
+        rc, out = quiet(cli.main, ["lock", "status"])
+        self.assertIn("set", out)
+
+    def test_cli_lock_set_and_off(self):
+        rc, out = quiet(cli.main, ["lock", "set"], stdin="abcdef1\nabcdef2\n")
+        self.assertEqual(rc, 2)
+        self.assertFalse(self.lock.is_set())
+        rc, out = quiet(cli.main, ["lock", "set"], stdin="abcdef1\nabcdef1\n")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.lock.verify("abcdef1"))
+        rc, out = quiet(cli.main, ["lock", "off"], stdin="abcdef1\n")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.lock.is_set())
+
+    def test_reset_needs_admin(self):
+        from linuxguard import firewall as fwm
+        self.lock.set_password("secret99")
+        old = fwm.run_as_root
+        try:
+            fwm.run_as_root = lambda script, gui=False: (126, "")
+            self.assertFalse(self.lock.reset_with_admin()[0])
+            self.assertTrue(self.lock.is_set())
+            fwm.run_as_root = lambda script, gui=False: (0, "")
+            self.assertTrue(self.lock.reset_with_admin()[0])
+            self.assertFalse(self.lock.is_set())
+        finally:
+            fwm.run_as_root = old
+
+
+class T96FallbackLibs(unittest.TestCase):
+    def test_system_copy_wins_and_missing_ones_come_from_the_appimage(self):
+        from linuxguard import qtlibs
+        d = Path(tempfile.mkdtemp())
+        for so in qtlibs.FALLBACK_ORDER:
+            (d / so).write_bytes(b"x")
+        loaded = []
+
+        def load(name):
+            if name in ("libxkbcommon-x11.so.0", "libxcb-cursor.so.0"):
+                raise OSError("not on this system")
+            loaded.append(name)
+        got = qtlibs.preload_fallback_libs(str(d), load)
+        self.assertEqual(got["libxkbcommon-x11.so.0"], "bundled")
+        self.assertEqual(got["libxcb-cursor.so.0"], "bundled")
+        # x11 copy from the AppImage: libxkbcommon must come with it (a mixed pair crashed on Fedora)
+        self.assertEqual(got["libxkbcommon.so.0"], "bundled")
+        self.assertLess(loaded.index(str(d / "libxkbcommon.so.0")), loaded.index(str(d / "libxkbcommon-x11.so.0")))
+        self.assertNotIn("libxkbcommon.so.0", loaded)            # the system copy was never loaded
+        self.assertIn(str(d / "libxcb-cursor.so.0"), loaded)
+        self.assertEqual(got["libxcb-xkb.so.1"], "system")
+        self.assertEqual(qtlibs.preload_fallback_libs("/nonexistent", load), {})
+        loaded.clear()
+
+        def load2(name):                                          # a full desktop: everything from the system
+            if "/" in name:
+                raise AssertionError("loaded a bundled copy: " + name)
+            loaded.append(name)
+        got = qtlibs.preload_fallback_libs(str(d), load2)
+        self.assertEqual(set(got.values()), {"system"})
+        shutil.rmtree(d)
+
+    def test_real_bundled_library_loads(self):
+        src = Path(W) / "build-stage" / "AppDir" / "usr" / "lib" / "fallback"
+        if not (src / "libxkbcommon-x11.so.0").exists():
+            self.skipTest("no AppImage build yet")
+        code = ("import ctypes,sys; sys.path.insert(0, sys.argv[2]); from linuxguard import qtlibs\n"
+                "def load(n):\n"
+                "    if '/' not in n and n.startswith(('libxkbcommon','libxcb-cursor')): raise OSError('hidden')\n"
+                "    return ctypes.CDLL(n, mode=ctypes.RTLD_GLOBAL)\n"
+                "r = qtlibs.preload_fallback_libs(sys.argv[1], load); print(r); "
+                "assert r['libxkbcommon-x11.so.0'] == r['libxkbcommon.so.0'] == r['libxcb-cursor.so.0'] == 'bundled'")
+        r = subprocess.run([sys.executable, "-c", code, str(src), os.path.join(W, "src")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_build_script_bundles_them(self):
+        txt = open(os.path.join(W, "build-appimage.sh")).read()
+        for so in ("libxkbcommon-x11.so.0", "libxcb-cursor.so.0"):
+            self.assertIn(so, txt)
+        self.assertIn('LG_FALLBACK_LIBS="$HERE/usr/lib/fallback"', txt)
+        self.assertNotIn('LG_ICON="$HERE/$APP_ID.png"', txt)     # was never expanded inside AppRun
+
+
+class T97BugReport(unittest.TestCase):
+    def test_redact_and_report_text(self):
+        home = str(common.HOME)
+        self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
+        txt = cli.bug_report_text()
+        self.assertIn("Linux Guard 1.0.5", txt)
+        self.assertIn("System:", txt)
+        self.assertNotIn(home, txt)
+
+    def test_cli_report_bug_prints_url(self):
+        rc, out = quiet(cli.main, ["report-bug", "--no-browser"])
+        self.assertEqual(rc, 0)
+        self.assertIn(cli.BUG_URL, out)
+        self.assertIn("issues/new?template=bug_report.yml", cli.BUG_URL)
+        self.assertNotIn(str(common.HOME), out)
+
+    def test_issue_forms_exist(self):
+        t = Path(W) / ".github" / "ISSUE_TEMPLATE"
+        bug = (t / "bug_report.yml").read_text()
+        for field in ("What happened?", "Steps to reproduce", "What did you expect", "distribution",
+                      "Linux Guard version", "status", "Logs"):
+            self.assertIn(field, bug)
+        self.assertIn("security/advisories/new", (t / "config.yml").read_text())
+        self.assertIn("Feature request", (t / "feature_request.yml").read_text())
+
+
+class T98Icons(unittest.TestCase):
+    SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
+
+    def test_icon_pngs_are_square_with_alpha(self):
+        import struct
+        for s in self.SIZES:
+            b = (Path(W) / "packaging" / "icons" / f"linux-guard-{s}.png").read_bytes()
+            self.assertEqual(b[:8], b"\x89PNG\r\n\x1a\n")
+            w, h, _depth, ctype = struct.unpack(">IIBB", b[16:26])
+            self.assertEqual((w, h, ctype), (s, s, 6), s)       # 6 = RGBA
+        self.assertEqual((Path(W) / "docs" / "icon.png").read_bytes(),
+                         (Path(W) / "packaging" / "icons" / "linux-guard-256.png").read_bytes())
+
+    def test_install_icons_all_sizes_and_update_after_upgrade(self):
+        from linuxguard import desktop
+        src = Path(tempfile.mkdtemp()) / "hicolor"
+        for s in (32, 256):
+            (src / f"{s}x{s}" / "apps").mkdir(parents=True)
+            (src / f"{s}x{s}" / "apps" / f"{desktop.ICON_NAME}.png").write_bytes(b"new%d" % s)
+        old_env = os.environ.get("LG_ICON_DIR")
+        os.environ["LG_ICON_DIR"] = str(src)
+        cache = common.HOME / ".cache" / "icon-cache.kcache"
+        try:
+            desktop.ICON_DIR.mkdir(parents=True, exist_ok=True)
+            (desktop.ICON_DIR / f"{desktop.ICON_NAME}.png").write_bytes(b"old shield")
+            self.assertTrue(desktop.icons_outdated())
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(b"kde")
+            done = desktop.install_icons()
+            self.assertEqual(sorted(done), ["256x256", "32x32"])
+            self.assertEqual((desktop.ICON_DIR / f"{desktop.ICON_NAME}.png").read_bytes(), b"new256")
+            base = desktop.ICON_DIR.parent.parent
+            self.assertEqual((base / "32x32" / "apps" / f"{desktop.ICON_NAME}.png").read_bytes(), b"new32")
+            self.assertFalse(desktop.icons_outdated())
+            self.assertFalse(cache.exists())
+        finally:
+            if old_env is None:
+                os.environ.pop("LG_ICON_DIR", None)
+            else:
+                os.environ["LG_ICON_DIR"] = old_env
+            shutil.rmtree(src.parent)
+
+    def test_build_uses_the_penguin_everywhere(self):
+        txt = open(os.path.join(W, "build-appimage.sh")).read()
+        self.assertIn('packaging/icons/linux-guard-256.png" "$A/$APP_ID.png"', txt)
+        self.assertIn('ln -sf "$APP_ID.png" "$A/.DirIcon"', txt)
+        self.assertIn("usr/share/icons/hicolor/${sz}x${sz}/apps", txt)
+        self.assertNotIn("inside_shield", txt)                     # the old drawn shield is gone
+
+
+class T99GuiNew(unittest.TestCase):
+    def test_new_settings_and_bug_button(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        reset()
+        set_cfg(schedule="weekly", schedule_type="full", schedule_time="06:45", schedule_weekday="Fri",
+                media_optical=False)
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        w = gui.Main()
+        deadline = time.time() + 30
+        while w.worker and w.worker.isRunning() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        new = w.settings_from_widgets(common.load_config())
+        self.assertEqual((new["schedule"], new["schedule_type"], new["schedule_time"], new["schedule_weekday"]),
+                         ("weekly", "full", "06:45", "Fri"))
+        self.assertFalse(new["media_optical"])
+        self.assertTrue(new["media_usb"])
+        self.assertIn("Report a bug", w.b_bug.text())
+        self.assertTrue(w.unlock("settings"))                     # no master password: no question
+        self.assertEqual(w.b_lock_set.text(), "Set...")
+        deadline = time.time() + 30
+        while w.status_worker and w.status_worker.isRunning() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        w.timer.stop()
+        w.close()
+
+
+class T100Themes(unittest.TestCase):
+    def setUp(self):
+        try:
+            import PySide6  # noqa: F401
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard import gui
+        self.gui = gui
+        self.env = dict(os.environ)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env)
+
+    def test_unshipped_themes_fall_back(self):
+        pick = self.gui.choose_platform_theme
+        shipped = {"gtk3", "xdgdesktopportal"}
+        for name in ("qt5ct", "qt6ct", "kde", "kvantum", "breeze", "gnome", "Adwaita", ""):
+            self.assertEqual(pick(name, shipped, "KDE", have_gtk3=True, portal=True), "xdgdesktopportal", name)
+            self.assertEqual(pick(name, shipped, "KDE", have_gtk3=True, portal=False), "", name)
+        self.assertEqual(pick("gnome", shipped, "GNOME", have_gtk3=True, portal=True), "gtk3")
+        self.assertEqual(pick("gnome", shipped, "GNOME", have_gtk3=False, portal=False), "")
+        self.assertEqual(pick("gtk3", shipped, "", have_gtk3=False, portal=True), "xdgdesktopportal")
+        self.assertEqual(pick("xdgdesktopportal", shipped, "", portal=False), "xdgdesktopportal")
+        self.assertEqual(pick("qt6ct", set(), "GNOME", have_gtk3=True, portal=True), "")
+
+    def test_setup_qt_env_drops_bad_names(self):
+        os.environ.update(QT_STYLE_OVERRIDE="kvantum", LG_ORIG_QPA_THEME="qt6ct", XDG_CURRENT_DESKTOP="KDE")
+        theme = self.gui.setup_qt_env()
+        self.assertNotIn("QT_STYLE_OVERRIDE", os.environ)
+        self.assertIn(os.environ.get("QT_QPA_PLATFORMTHEME", ""), ("", "xdgdesktopportal"))
+        self.assertEqual(theme, os.environ.get("QT_QPA_PLATFORMTHEME", ""))
+        self.assertIn("qt.qpa.theme.gnome.warning=false", os.environ["QT_LOGGING_RULES"])
+
+    def test_dark_preference(self):
+        for env, want in (({"LG_DARK": "1"}, True), ({"LG_DARK": "0"}, False)):
+            os.environ.update(env)
+            self.assertEqual(self.gui.dark_mode(), want)
+
+    def test_gui_check_command(self):
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_STYLE_OVERRIDE="Adwaita-Dark",
+                   QT_QPA_PLATFORMTHEME="qt5ct", LG_DARK="1", PYTHONPATH=os.path.join(W, "src"))
+        shot = Path(tempfile.mkdtemp()) / "shot.png"
+        r = subprocess.run([sys.executable, "-c", "import sys; from linuxguard import cli; sys.exit(cli.main())", "gui-check", "--seconds", "1", "--screenshot", str(shot)],
+                           env=env, capture_output=True, text=True, timeout=120)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("GUI CHECK OK", out)
+        self.assertIn("style=fusion", out)
+        self.assertIn("colours=dark", out)
+        self.assertNotIn("invalid style", out.lower())
+        self.assertGreater(shot.stat().st_size, 1000)
+
+
+class T101MediaAfterUpgrade(unittest.TestCase):
+    def test_turns_media_on_once_when_watch_was_on(self):
+        from unittest import mock
+        from linuxguard import desktop
+        reset()
+        calls = []
+        (common.STATE_DIR / "media_upgrade.json").unlink(missing_ok=True)
+        (watch.UNIT_DIR / watch.MEDIA_UNIT).unlink(missing_ok=True)
+        with mock.patch.object(watch, "unit_state", return_value=("active", "enabled")), \
+             mock.patch.object(watch, "exe_for_units", return_value="/x/Linux-Guard.AppImage"), \
+             mock.patch.object(watch, "media_on", side_effect=lambda: calls.append(1) or (True, "on")):
+            desktop._enable_media_after_upgrade()
+            desktop._enable_media_after_upgrade()          # second start: nothing
+        self.assertEqual(calls, [1])
+        (common.STATE_DIR / "media_upgrade.json").unlink()
+        set_cfg(media_usb=False, media_optical=False)
+        with mock.patch.object(watch, "unit_state", return_value=("active", "enabled")), \
+             mock.patch.object(watch, "exe_for_units", return_value="/x/Linux-Guard.AppImage"), \
+             mock.patch.object(watch, "media_on", side_effect=lambda: calls.append(2) or (True, "on")):
+            desktop._enable_media_after_upgrade()          # switched off in settings: stays off
+        self.assertEqual(calls, [1])
 
 
 if __name__ == "__main__":

@@ -24,6 +24,14 @@ It builds on other people's work:
   Linux Guard's own code does not use it.
   Licence: `licenses/openssl/LICENSE-3.5.10.txt` (Apache-2.0). https://www.openssl.org/
 
+- **libxkbcommon** and the **xcb-util** libraries (xcb-util, -cursor, -image, -keysyms,
+  -renderutil, -wm, and libxcb-xkb), by the X.Org / freedesktop.org developers. The AppImage
+  carries Debian 11 builds of them as a fallback for systems that do not have them. MIT/X11
+  licences, texts in `licenses/x11-fallback-libs/`.
+
+Icon: knight penguin, made for this project. It is a Tux-style penguin; none of Larry Ewing's
+Tux artwork is used.
+
 Linux Guard is an independent project. It is not made, reviewed or endorsed by Cisco, Cisco
 Talos, R-fx Networks, VirusTotal or the other projects above. ClamAV is a trademark of Cisco.
 The names are used only to say which software is being run.

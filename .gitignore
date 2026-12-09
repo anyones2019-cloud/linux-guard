@@ -3,7 +3,9 @@
 /out-appimage/
 /dl/
 /work/
-/tools/
+/tools/*
+!/tools/distro-smoke.sh
+!/tools/distro-smoke-inner.sh
 /vendor/
 /release-src/*.tar.*
 /release-src/*.tgz

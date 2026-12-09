@@ -54,7 +54,9 @@ Q=$SP/PySide6
   find . -maxdepth 1 -type f -perm -u+x ! -name '*.so*' -delete
   cd Qt/plugins
   for d in *; do case $d in platforms|platformthemes|wayland-shell-integration|wayland-decoration-client|wayland-graphics-integration-client|imageformats|iconengines|platforminputcontexts|xcbglintegrations) ;; *) rm -rf "$d";; esac; done
-  rm -f platforms/lib{qeglfs,qlinuxfb,qminimal,qminimalegl,qvkkhrdisplay,qvnc}.so platformthemes/libqgtk3.so \
+  # platformthemes: xdgdesktopportal (KDE/GNOME file dialogs and dark/light through the portal) and gtk3
+  # (used on GNOME-like desktops when the system has GTK 3; it is simply not loaded where GTK 3 is missing)
+  rm -f platforms/lib{qeglfs,qlinuxfb,qminimal,qminimalegl,qvkkhrdisplay,qvnc}.so \
         platforminputcontexts/libqtvirtualkeyboardplugin.so imageformats/lib{qpdf,qicns,qtga,qtiff,qwbmp,qwebp}.so \
         wayland-shell-integration/lib{fullscreen-shell-v1,ivi-shell,wl-shell-plugin}.so \
         wayland-graphics-integration-client/lib{vulkan-server,drm-egl-server,dmabuf-server,shm-emulation-server}.so \
@@ -113,6 +115,34 @@ if [ "$BUNDLE_DB" = 1 ]; then
   ls -la "$D"/*
 fi
 
+echo "== 5b/7 fallback X11 helper libraries (Debian 11 builds, low glibc needs)"
+# Qt's xcb and Wayland plugins need libxkbcommon(-x11) and a few xcb-util libraries. A minimal system
+# (AppImageHub's test container, for one) may not have libxkbcommon-x11 or libxcb-cursor, and then the
+# window cannot open. These copies are only loaded when the system has none (see linuxguard/qtlibs.py).
+XD=$DL/xlibs; FB=$A/usr/lib/fallback; mkdir -p "$XD" "$FB"; rm -rf "$B/xlibs"; mkdir -p "$B/xlibs"
+while read -r path sum; do
+  f=$XD/$(basename "$path")
+  [ -s "$f" ] || curl -fL "https://deb.debian.org/debian/$path" -o "$f"
+  [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ] || die "checksum mismatch: $f"
+  dpkg-deb -x "$f" "$B/xlibs"
+done <<'XLIBS_EOF'
+pool/main/libx/libxkbcommon/libxkbcommon0_1.0.3-2_amd64.deb d74d0b9f0a6641b44c279644c7ac627fa7a9b92350b7c6ff37da94352885bcfc
+pool/main/libx/libxkbcommon/libxkbcommon-x11-0_1.0.3-2_amd64.deb c786f80d1a5405e96167ebbebdd7d100b356c0a3ae0f87fb6f65f05f2e723f72
+pool/main/libx/libxcb/libxcb-xkb1_1.14-3_amd64.deb 91d9359576312d2d868114b49d4fddeb264542fe98d5dbb7bd0b7f61cec86562
+pool/main/x/xcb-util/libxcb-util1_0.4.0-1+b1_amd64.deb 4c48af51fb2ac1be0490067e7450aeda27bf6c6c395165de02199eee4835336f
+pool/main/x/xcb-util-cursor/libxcb-cursor0_0.1.1-4_amd64.deb bab731cd0143303f77461dd0a03ad20807bd3d767d5d6af6a11ff99c3b7aeac3
+pool/main/x/xcb-util-image/libxcb-image0_0.4.0-1+b3_amd64.deb 36a381bb18c9f349a53457c66b3d1825631f3e50c4f6c12326cf05257302172d
+pool/main/x/xcb-util-keysyms/libxcb-keysyms1_0.4.0-1+b2_amd64.deb aed1436db9a3e63b10d00c4ed16248b5c82b5dd2963a83a761f406af65eb4b49
+pool/main/x/xcb-util-renderutil/libxcb-render-util0_0.3.9-1+b1_amd64.deb be4b38a63e65c84e2f1322f044d05a9baa677e0f3dc68b742a0a109a3ff40ae9
+pool/main/x/xcb-util-wm/libxcb-icccm4_0.4.1-1.1_amd64.deb f323194cb04cd4e5ae064fafec39db6dcf8a431cbd65a0bc53fa6c359862d8ff
+XLIBS_EOF
+for so in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libxcb-util.so.1 libxcb-cursor.so.0 \
+          libxcb-image.so.0 libxcb-keysyms.so.1 libxcb-render-util.so.0 libxcb-icccm.so.4; do
+  cp -L "$B/xlibs/usr/lib/x86_64-linux-gnu/$so" "$FB/$so"
+done
+strip --strip-unneeded "$FB"/*.so.* 2>/dev/null || true
+ls -la "$FB"
+
 echo "== 6/7 app, AppRun, desktop file, icon"
 cp -r "$W/src/linuxguard" "$A/usr/share/linux-guard/app-linuxguard"; mkdir -p "$A/usr/share/linux-guard/app"
 mv "$A/usr/share/linux-guard/app-linuxguard" "$A/usr/share/linux-guard/app/linuxguard"
@@ -137,11 +167,15 @@ sed -e "s|@OWNER_LC@|$OWNER_LC|g" -e "s|@OWNER_ID@|${OWNER_LC//-/_}|g" -e "s|@OW
 cat > "$A/AppRun" <<'APPRUN_EOF'
 #!/bin/bash
 HERE="$(dirname "$(readlink -f "$0")")"
-export LG_CLAM_DIR="$HERE/usr/clamav" LG_BUNDLED_DB="$HERE/usr/share/linux-guard/db" LG_ICON="$HERE/$APP_ID.png"
-unset PYTHONHOME QT_PLUGIN_PATH QML2_IMPORT_PATH QT_STYLE_OVERRIDE
+export LG_CLAM_DIR="$HERE/usr/clamav" LG_BUNDLED_DB="$HERE/usr/share/linux-guard/db" LG_ICON="$HERE/.DirIcon"
+export LG_FALLBACK_LIBS="$HERE/usr/lib/fallback" LG_ICON_DIR="$HERE/usr/share/icons/hicolor"
+# The user's Qt style / platform theme are remembered and checked in Python (linuxguard/gui.py): only
+# themes this AppImage ships are used; anything else (kvantum, qt6ct, breeze, Adwaita...) falls back
+# to Fusion with the system's dark or light colours, without warnings.
+export LG_ORIG_QPA_THEME="${QT_QPA_PLATFORMTHEME:-}" LG_ORIG_STYLE="${QT_STYLE_OVERRIDE:-}"
+unset PYTHONHOME QT_PLUGIN_PATH QML2_IMPORT_PATH QT_STYLE_OVERRIDE QT_QPA_PLATFORMTHEME
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/usr/share/linux-guard/app"
 [ -n "${WAYLAND_DISPLAY:-}" ] && export QT_QPA_PLATFORM="${LG_QT_PLATFORM:-wayland;xcb}"
-export QT_QPA_PLATFORMTHEME=xdgdesktopportal       # KDE's own file picker via the desktop portal
 exec "$HERE/usr/python/bin/python3" -c 'import sys; from linuxguard.cli import main; sys.exit(main())' "$@"
 APPRUN_EOF
 chmod +x "$A/AppRun"
@@ -159,38 +193,12 @@ Keywords=antivirus;virus;malware;clamav;firewall;security;
 StartupWMClass=linux-guard
 X-AppImage-Name=Linux Guard
 D_EOF
-"$PY" - "$A/$APP_ID.png" <<'ICON_EOF'
-import sys, zlib, struct
-N = 256
-def inside_shield(x, y):
-    if y < 30 or y > 236: return False
-    if y < 150:
-        half = 92 - max(0, (60 - y)) * 0.25
-        return abs(x - 128) <= half
-    t = (y - 150) / 86.0
-    return abs(x - 128) <= 92 * (1 - t ** 1.6)
-def on_check(x, y):
-    def seg(ax, ay, bx, by, w):
-        dx, dy = bx - ax, by - ay
-        t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
-        return ((x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2) ** .5 < w
-    return seg(84, 128, 116, 162, 13) or seg(116, 162, 176, 92, 13)
-rows = []
-for y in range(N):
-    r = bytearray(b"\0")
-    for x in range(N):
-        if inside_shield(x, y):
-            if on_check(x, y): r += bytes((255, 255, 255, 255))
-            else:
-                g = 150 + int(60 * (1 - y / 256)); r += bytes((30, g, 80, 255))
-        elif inside_shield(x - 6, y - 6) or inside_shield(x + 6, y + 6) or inside_shield(x, y + 8):
-            r += bytes((20, 70, 40, 255))
-        else: r += bytes((0, 0, 0, 0))
-    rows.append(bytes(r))
-def ch(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
-open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", N, N, 8, 6, 0, 0, 0))
-                              + ch(b"IDAT", zlib.compress(b"".join(rows), 9)) + ch(b"IEND", b""))
-ICON_EOF
+# Icon: the knight penguin (packaging/icons, made by packaging/make-icons.py), every hicolor size
+cp "$W/packaging/icons/linux-guard-256.png" "$A/$APP_ID.png"
+for sz in 16 22 24 32 48 64 128 256 512; do
+  mkdir -p "$A/usr/share/icons/hicolor/${sz}x${sz}/apps"
+  cp "$W/packaging/icons/linux-guard-$sz.png" "$A/usr/share/icons/hicolor/${sz}x${sz}/apps/$APP_ID.png"
+done
 ln -sf "$APP_ID.png" "$A/.DirIcon"
 # A copy in usr/share/applications, so AppStream finds the desktop file named in <launchable>
 # (otherwise appstreamcli warns "desktop-file-not-found").

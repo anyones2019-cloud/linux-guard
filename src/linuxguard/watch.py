@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
-"""Downloads watch (inotify) and the systemd user units that run it and the updates."""
+"""Downloads watch (inotify) and the systemd user units that run it, the updates, the scheduled
+scans and the USB / disc watcher."""
 import ctypes, ctypes.util, os, select, shutil, stat, struct, sys, time
 from pathlib import Path
 
@@ -18,6 +19,10 @@ QUIET_SECS, MAX_WAIT = 3, 30
 WATCH_UNIT = "linux-guard-watch.service"
 UPD_SERVICE = "linux-guard-update.service"
 UPD_TIMER = "linux-guard-update.timer"
+SCAN_SERVICE = "linux-guard-scan.service"
+SCAN_TIMER = "linux-guard-scan.timer"
+MEDIA_UNIT = "linux-guard-media.service"
+ALL_UNITS = (WATCH_UNIT, UPD_SERVICE, UPD_TIMER, SCAN_SERVICE, SCAN_TIMER, MEDIA_UNIT)
 INSTALL_PATH = HOME / "Applications" / "Linux-Guard-x86_64.AppImage"
 
 
@@ -289,7 +294,49 @@ def systemctl(*args):
     return run(["systemctl", "--user", *args], timeout=60)
 
 
-def _write_units(exe):
+def on_calendar(cfg=None):
+    """systemd OnCalendar= value for the scheduled scan (None when it is off)."""
+    cfg = cfg or load_config()
+    how = cfg.get("schedule", "off")
+    hh, mm = (cfg.get("schedule_time") or "12:30").split(":")
+    t = f"{int(hh):02d}:{int(mm):02d}:00"
+    if how == "daily":
+        return f"*-*-* {t}"
+    if how == "weekly":
+        return f"{cfg.get('schedule_weekday', 'Mon')} *-*-* {t}"
+    if how == "monthly":
+        return f"*-*-01 {t}"
+    if how == "yearly":
+        return f"*-01-01 {t}"
+    return None
+
+
+def schedule_text(cfg=None):
+    cfg = cfg or load_config()
+    how = cfg.get("schedule", "off")
+    if how == "off":
+        return "off"
+    when = {"daily": "every day", "weekly": f"every {cfg.get('schedule_weekday', 'Mon')}",
+            "monthly": "on the 1st of each month", "yearly": "on 1 January"}[how]
+    return f"{cfg.get('schedule_type', 'quick')} scan {when} at {cfg.get('schedule_time')}"
+
+
+def _write_scan_timer(cfg=None):
+    cal = on_calendar(cfg) or "*-01-01 12:30:00"      # unit stays valid when the schedule is off
+    (UNIT_DIR / SCAN_TIMER).write_text(f"""[Unit]
+Description=Linux Guard - scheduled virus scan
+
+[Timer]
+OnCalendar={cal}
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""")
+
+
+def _write_units(exe, cfg=None):
     exe_e = _unit_esc(exe)
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
     (UNIT_DIR / WATCH_UNIT).write_text(f"""[Unit]
@@ -331,6 +378,33 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """)
+    (UNIT_DIR / SCAN_SERVICE).write_text(f"""[Unit]
+Description=Linux Guard - scheduled virus scan
+ConditionPathExists={exe_e}
+
+[Service]
+Type=oneshot
+ExecStart="{exe_e}" scheduled-scan
+Nice=15
+IOSchedulingClass=idle
+""")
+    _write_scan_timer(cfg)
+    (UNIT_DIR / MEDIA_UNIT).write_text(f"""[Unit]
+Description=Linux Guard - scan USB drives and discs when they are plugged in
+After=graphical-session.target
+ConditionPathExists={exe_e}
+
+[Service]
+Type=simple
+ExecStart="{exe_e}" media-run
+Restart=on-failure
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
+""")
     systemctl("daemon-reload")
 
 
@@ -365,6 +439,57 @@ def timer_on():
 def timer_off():
     r = systemctl("disable", "--now", UPD_TIMER)
     return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def schedule_apply(cfg=None):
+    """Turn the scan timer on/off to match the settings. Returns (ok, message)."""
+    cfg = cfg or load_config()
+    if cfg.get("schedule", "off") == "off":
+        if (UNIT_DIR / SCAN_TIMER).exists():
+            r = systemctl("disable", "--now", SCAN_TIMER)
+            log_action("schedule-off")
+            return r.returncode == 0, (r.stderr or r.stdout).strip()
+        return True, ""
+    exe = _need_exe()
+    _write_units(exe, cfg)
+    r = systemctl("enable", SCAN_TIMER)
+    if r.returncode == 0:
+        r = systemctl("restart", SCAN_TIMER)      # starts it, or picks up a changed time / interval
+    log_action("schedule-on", detail=schedule_text(cfg))
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def media_wanted(cfg=None):
+    cfg = cfg or load_config()
+    return bool(cfg.get("media_usb") or cfg.get("media_optical"))
+
+
+def media_on():
+    exe = _need_exe()
+    _write_units(exe)
+    r = systemctl("enable", MEDIA_UNIT)
+    if r.returncode == 0:
+        r = systemctl("restart", MEDIA_UNIT)      # starts it, or makes it re-read the settings
+    log_action("media-on")
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def media_off():
+    r = systemctl("disable", "--now", MEDIA_UNIT)
+    log_action("media-off")
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def media_apply(cfg=None):
+    return media_on() if media_wanted(cfg) else media_off()
+
+
+def media_is_on():
+    return unit_state(MEDIA_UNIT)[0] == "active"
+
+
+def schedule_is_on():
+    return unit_state(SCAN_TIMER)[0] == "active"
 
 
 def unit_state(unit):

@@ -20,6 +20,10 @@
       Clean files are only ever read, never changed.
     </p>
     <p>
+      It can run scheduled scans, and it scans USB drives, memory cards and CDs or DVDs when they are opened.
+      An optional master password stops other people switching the protection off.
+    </p>
+    <p>
       It also uses the Linux Malware Detect signatures and the YARA Forge rules, and it can switch the firewalld
       default zone to a stricter one if you ask it to (this asks for your password and can be undone).
     </p>
@@ -46,6 +50,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.5" date="2026-12-09">
+      <description>
+        <p>Scheduled scans (daily, weekly, monthly or yearly, quick or full), automatic scans of USB drives,
+        memory cards and CDs/DVDs when they are opened, an optional master password that protects the settings,
+        a new icon, and a "Report a bug" button. The window now also starts on minimal systems that lack
+        libxkbcommon-x11 or libxcb-cursor.</p>
+      </description>
+    </release>
     <release version="1.0.4" date="2026-12-07">
       <description>
         <p>The app ID is now io.github.anyones2019_cloud.LinuxGuard, so the AppStream metadata passes

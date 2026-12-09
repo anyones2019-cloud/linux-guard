@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
+# Starts the released AppImage on several distributions and checks version, status, an EICAR
+# scan, the window (offscreen and X11 under Xvfb) and the window under common desktop theme
+# settings (Adwaita, adwaita-dark, kvantum, breeze, qt5ct, qt6ct, gnome, gtk3, kde, dark, and
+# wayland;xcb falling back to X11). The same checks as tools/distro-smoke.sh.
+name: Distro test
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to test (empty = latest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the AppImage from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ -z "${{ inputs.tag }}" ]; then TAG=""; fi
+          for i in 1 2 3 4 5 6; do   # on a tag push the release may not have its files yet
+            if gh release download $TAG --repo "$GITHUB_REPOSITORY" --pattern 'Linux-Guard-x86_64.AppImage' --dir app --clobber; then break; fi
+            sleep 60
+          done
+          chmod +x app/Linux-Guard-x86_64.AppImage
+          ls -l app
+      - name: Fetch ClamAV signatures once (for the EICAR check)
+        continue-on-error: true
+        run: |
+          mkdir -p db
+          export HOME=$PWD/h APPIMAGE_EXTRACT_AND_RUN=1
+          ./app/Linux-Guard-x86_64.AppImage update || true
+          cp h/.local/share/linux-guard/clamav-db/main.c?d h/.local/share/linux-guard/clamav-db/daily.c?d db/ || true
+          ls -l db
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-input
+          path: |
+            app/Linux-Guard-x86_64.AppImage
+            db/
+          retention-days: 3
+
+  smoke:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu-22.04, image: "ubuntu:22.04" }
+          - { name: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { name: debian-12, image: "debian:12" }
+          - { name: fedora-latest, image: "registry.fedoraproject.org/fedora:latest" }
+          - { name: arch, image: "archlinux:latest" }
+          - { name: opensuse-tumbleweed, image: "registry.opensuse.org/opensuse/tumbleweed:latest" }
+          - { name: mint-22, image: "linuxmintd/mint22-amd64:latest" }
+          - { name: alpine, image: "alpine:latest", expect_fail: true }   # musl libc: the AppImage needs glibc
+    continue-on-error: ${{ matrix.expect_fail == true }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/distro-smoke-inner.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-input
+          path: input
+      - name: Run the smoke test in ${{ matrix.name }}
+        run: |
+          chmod +x input/app/Linux-Guard-x86_64.AppImage
+          mkdir -p shots && chmod 777 shots
+          docker run --rm \
+            -v "$PWD/input/app/Linux-Guard-x86_64.AppImage:/lg/Linux-Guard-x86_64.AppImage:ro" \
+            -v "$PWD/input/db:/lg-db:ro" \
+            -v "$PWD/tools/distro-smoke-inner.sh:/smoke.sh:ro" \
+            -v "$PWD/shots:/lg-shots" -e LG_SHOTS=/lg-shots -e LG_SMOKE_NAME=${{ matrix.name }} \
+            "${{ matrix.image }}" /bin/sh /smoke.sh | tee smoke.log
+          grep -E '^(RESULT|SUMMARY)' smoke.log >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^SUMMARY .* PASS' smoke.log
+      - name: Keep the theme screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-shots-${{ matrix.name }}
+          path: shots/
+          if-no-files-found: ignore
+          retention-days: 14

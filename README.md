@@ -19,6 +19,9 @@ authors. ClamAV is a trademark of Cisco.
   that or turn it off). If you are offline, or the mirror says "wait", it scans with the
   signatures it already has.
 - Watches Downloads (inotify) and scans new files a few seconds after they finish downloading.
+- Scans USB drives (USB-A and USB-C), memory cards and CDs/DVDs when you open them.
+- Runs scheduled scans: daily, weekly, monthly or yearly, quick or full.
+- An optional master password stops other people switching it off or changing its settings.
 - Checks email attachments in Thunderbird, KMail and Evolution mail folders.
 - Moves detected files to a locked quarantine, cleans zip/tar archives and emails where it can,
   and stops running copies of a detected program (your own processes only).
@@ -31,8 +34,12 @@ It only reads files while scanning. Clean files are never changed, moved or re-s
 
 - No scanner finds everything. ClamAV catches less than the big commercial engines, and new
   malware is not in the signatures yet.
-- There is no on-access blocking. Files are checked when they land in Downloads or when you
-  scan them.
+- There is no on-access blocking. Files are checked when they land in Downloads, when a USB
+  drive or disc is opened, on a schedule, or when you scan them.
+- The master password works inside Linux Guard. Someone who is logged in as you can still
+  delete its settings in a terminal, and it is no protection against root.
+- A USB drive is scanned once it is mounted (opened in Dolphin or the device notifier). Until
+  then its files cannot be read by anything, Linux Guard included.
 - It cannot stop a DDoS. A flood of traffic fills your internet line before it reaches your
   computer, and only your internet provider can deal with that. The firewall step only makes
   the computer ignore port scans and junk that does arrive.
@@ -51,7 +58,8 @@ chmod +x Linux-Guard-x86_64.AppImage
 ./Linux-Guard-x86_64.AppImage install
 ```
 
-`install` copies the file to `~/Applications`, adds a menu entry and turns on the update timer.
+`install` copies the file to `~/Applications`, adds a menu entry and turns on the update timer
+and the USB/disc scan (and the scheduled scan, if you have set one).
 After that, open "Linux Guard" from the application menu.
 
 The first scan downloads the virus signatures (a few hundred MB), so it needs an internet
@@ -71,6 +79,10 @@ terminal or Gear Lever for installing and updating.
 - With Gear Lever or AppImageUpdate: the AppImage carries its update information (GitHub
   Releases, zsync), so "Update" in Gear Lever downloads only what changed.
 - By hand: download the new AppImage, make it executable and run `./Linux-Guard-x86_64.AppImage install`.
+- After an update the new icon replaces the old one in your icon folder the first time the new
+  version starts. KDE's panel and menu may keep showing the old picture until you log out and
+  in again. With Gear Lever the menu icon is Gear Lever's copy, and it changes when Gear Lever
+  updates the app.
   The old copy is replaced, and your signatures, settings and quarantine are kept.
 
 Check the version with `Linux-Guard-x86_64.AppImage status` or `... version`.
@@ -149,11 +161,23 @@ firewall harden [--steam-lan]|status|undo|check
 checkup [--no-update]
 startup, test, status, log, gui, menu, version
 settings [key value]           e.g. settings update-interval 120, settings scan-update off
+schedule [off|daily|weekly|monthly|yearly] [--type quick|full] [--time HH:MM] [--day Mon]
+media on|off|status|scan, media usb on|off, media disc on|off, media type quick|full
+updates on|off|status          the 6-hourly signature update timer
+lock set|change|off|status|reset   master password (reset needs the administrator password)
+report-bug [--no-browser]      open the bug report form and print the details to paste
 install, install-desktop, uninstall [--purge] [--remove-app] [--keep-firewall] [--yes]
 ```
 
 Data is in `~/.local/share/linux-guard/` (signatures, quarantine, log, state). Settings are in
 `~/.config/linux-guard/config.json`.
+
+## Reporting a bug
+
+Press "Report a bug..." in the window, or run `Linux-Guard-x86_64.AppImage report-bug`. It
+opens the bug report form on GitHub (you need a GitHub account) and copies the version, system
+and status details the form asks for, with your home folder shown as `~`. Please look through
+it before you post. Security problems should be reported privately, see `SECURITY.md`.
 
 ## Signature updates
 
@@ -203,13 +227,16 @@ tests that a few common hosts can still be reached.
 
 - x86_64 with glibc 2.34 or newer and the libstdc++ from GCC 11 or newer. That is Ubuntu 22.04,
   Debian 12, Fedora 35 and anything newer. Ubuntu 20.04 and Debian 11 are too old.
-- The usual desktop libraries on the host (OpenGL, fontconfig, libxkbcommon, DBus); any normal
-  desktop install has them.
+- The usual desktop libraries on the host (OpenGL, fontconfig, DBus); any normal desktop
+  install has them. libxkbcommon(-x11) and the xcb-util libraries come with the AppImage for
+  systems that lack them.
 - FUSE support for AppImages (the `fusermount` helper and `/dev/fuse`, present on normal desktop
   installs), or run with `APPIMAGE_EXTRACT_AND_RUN=1`.
-- For the window: a Wayland or X11 session. Wayland is used when available.
+- For the window: a Wayland or X11 session. Wayland is used when available. The window always
+  uses Qt's Fusion style and follows your dark or light setting, whatever Qt theme tools
+  (Kvantum, qt5ct, qt6ct, Breeze, Adwaita) the desktop uses, so it looks the same everywhere.
 - Optional: firewalld and polkit (`pkexec`) for the firewall step; systemd user services for
-  the Downloads watch and the update timer.
+  the Downloads watch, the update timer, the scheduled scan and the USB/disc scan.
 - About 1 GB of RAM while scanning (ClamAV loads its signatures each time, 10 to 20 seconds).
 
 ## Third-party software
@@ -223,6 +250,8 @@ Linux Guard (GPL-2.0-only) runs these programs. They keep their own licences, th
 - PySide6 and Qt 6.12.1 (used here under the GPL-2.0-only option of their licence).
 - Python 3.12 (python-build-standalone) and yara-python 4.5.4 with YARA 4.5.4 (BSD-3-Clause).
   The yara-python module is our own build with OpenSSL 3.5.10 (Apache-2.0) linked in.
+- libxkbcommon 1.0.3 and xcb-util 0.4 libraries (MIT/X11), Debian 11 builds, used only when
+  the system has none of its own (see `licenses/x11-fallback-libs/`).
 - Linux Malware Detect signatures (GPL-2.0) and YARA Forge rules are downloaded when you
   update. They are not part of the AppImage.
 
@@ -237,6 +266,11 @@ the GPL components is attached to every release.
 - `tests/run-tests.sh` runs the tests against the real ClamAV engine. The only "malware" used
   is the EICAR test string, and it is built when the tests run, never stored in the repository.
 - `./dev-run.sh <command>` runs from source with a throw-away HOME.
+- `tools/distro-smoke.sh [AppImage] [distro ...]` starts the AppImage on Ubuntu 22.04 and 24.04,
+  Debian 12, Fedora, Arch, openSUSE Tumbleweed, Linux Mint 22 and Alpine (podman, docker, or
+  bubblewrap without root) and checks the version, status, an EICAR scan and the window under
+  common theme settings. The "Distro test" GitHub workflow runs the same checks on every release
+  tag. Alpine is expected to fail: it uses musl, and the AppImage needs glibc.
 
 ## No warranty
 

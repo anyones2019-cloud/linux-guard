@@ -16,8 +16,8 @@ Nothing here has been done yet. Do it in this order.
    the AppImage contains the account name.
    `./make-release.sh anyones2019-cloud` writes `release-assets/` (lean AppImage, `.zsync`, the source
    tarballs and `SHA256SUMS`). Run the tests first: `tests/run-tests.sh`.
-5. Create the tag and release `v1.0.4` ("Latest", not a pre-release). Paste the 1.0.4 part of
-   `CHANGELOG.md` as the notes. Attach everything in `release-assets/`:
+5. Create the tag and release `vX.Y.Z` (for example `v1.0.5`; "Latest", not a pre-release).
+   Paste that version's part of `CHANGELOG.md` as the notes. Attach everything in `release-assets/`:
    - `Linux-Guard-x86_64.AppImage`
    - `Linux-Guard-x86_64.AppImage.zsync`
    - `SHA256SUMS`
@@ -39,3 +39,9 @@ Before every later release: bump `__version__` in `src/linuxguard/__init__.py`, 
 `<release>` to `packaging/linux-guard.metainfo.xml.in`, add a section to `CHANGELOG.md`, run the
 tests, run `make-release.sh`, and attach the same set of files (including the source tarballs of
 any component whose version changed).
+
+The tag also starts the "Distro test" workflow (`.github/workflows/distro-test.yml`): it downloads
+the release AppImage (it waits up to six minutes for the release files) and starts it on Ubuntu
+22.04 and 24.04, Debian 12, Fedora, Arch, openSUSE Tumbleweed, Linux Mint 22 and Alpine (Alpine is
+expected to fail: it uses musl, not glibc), including the theme checks. If the release files were
+attached later than that, run it again from the Actions tab ("Run workflow", with the tag).

@@ -37,9 +37,19 @@ DEFAULTS = {
     "update_before_scan": True,   # refresh signatures before a scan (skipped if recent / offline)
     "update_interval_min": 60,    # ...but not if the last good update is younger than this
     "scan_exclude": ["~/.cache", "~/.local/share/Steam/steamapps", "~/.steam/steam/steamapps"],
+    "schedule": "off",            # scheduled scan: off | daily | weekly | monthly | yearly
+    "schedule_type": "quick",     # quick | full
+    "schedule_time": "12:30",     # HH:MM, local time (a laptop that was off catches up when it starts)
+    "schedule_weekday": "Mon",    # weekly scans run on this day
+    "media_usb": True,            # scan USB drives (USB-A and USB-C sticks, card readers) when they are mounted
+    "media_optical": True,        # scan CDs / DVDs when they are mounted
+    "media_scan_type": "quick",   # quick (top folders, capped) | full (the whole drive)
+    "offer_master_password": True,  # offer to set a master password when protection is first turned on
 }                                # (scan_exclude only applies to the 'full' scan of your home folder)
 INT_KEYS = {"auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
-BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan")
+BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password")
+SCHEDULES = ("off", "daily", "weekly", "monthly", "yearly")
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 LOG_MAX = 5 * 1024 * 1024
 DELETE_CHOICES = [(0, "Immediately"), (1, "After 1 day"), (7, "After 7 days"),
                   (30, "After 30 days"), (-1, "Never (I'll decide)")]
@@ -77,7 +87,22 @@ def load_config():
         cfg["yara_action"] = "warn"
     if cfg["email_client"] not in ("auto", "thunderbird", "kmail", "evolution", "none"):
         cfg["email_client"] = "auto"
+    if cfg["schedule"] not in SCHEDULES:
+        cfg["schedule"] = "off"
+    for k in ("schedule_type", "media_scan_type"):
+        if cfg[k] not in ("quick", "full"):
+            cfg[k] = "quick"
+    if not valid_time(cfg["schedule_time"]):
+        cfg["schedule_time"] = DEFAULTS["schedule_time"]
+    if cfg["schedule_weekday"] not in WEEKDAYS:
+        cfg["schedule_weekday"] = "Mon"
     return cfg
+
+
+def valid_time(t):
+    """'HH:MM' with a real hour and minute."""
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(t or ""))
+    return bool(m)
 
 
 def save_config(cfg):

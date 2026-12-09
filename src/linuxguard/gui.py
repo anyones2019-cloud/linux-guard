@@ -4,17 +4,21 @@
 import contextlib, io, os, sys, time, traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize
+from . import qtlibs
+qtlibs.preload_fallback_libs()        # before Qt: small X11 helper libraries a minimal system may lack
+
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize, QTime
 from PySide6.QtGui import QIcon, QPalette, QColor, QFont, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QPushButton, QFrame, QTabWidget, QTableWidget, QTableWidgetItem,
                                QHeaderView, QProgressBar, QPlainTextEdit, QFileDialog, QMessageBox, QComboBox,
-                               QCheckBox, QFormLayout, QAbstractItemView, QSpinBox)
+                               QCheckBox, QFormLayout, QAbstractItemView, QSpinBox, QDialog, QLineEdit,
+                               QDialogButtonBox, QGroupBox, QTimeEdit, QScrollArea)
 
 from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state,
-                     downloads_dir, watch_dirs, log_action, HOME)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, cli, killer, desktop
+                     downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS)
+from . import engine, quarantine, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media
 
 GREEN, ORANGE, RED, GREY = "#2e9d4f", "#d9822b", "#d64545", "#7a7a7a"
 
@@ -80,9 +84,53 @@ class StatusWorker(QThread):
             st["fw"] = firewall.status()
         except Exception:
             st["fw"] = {"available": False, "running": False}
-        st.update(info=info, watch=watch.watch_is_on(), timer=watch.timer_is_on(),
+        st.update(info=info, watch=watch.watch_is_on(), timer=watch.timer_is_on(), media=watch.media_is_on(),
+                  schedule=watch.schedule_is_on(), locked=lock.is_set(),
                   quarantine=len(quarantine.list_items()), cfg=cfg, last_update=read_state("last_update.json"))
         self.ready.emit(st)
+
+
+class PasswordDialog(QDialog):
+    """Asks for a password (and, for a new one, asks twice)."""
+    def __init__(self, parent, title, text, new=False):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        lay = QVBoxLayout(self)
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        lay.addWidget(lab)
+        form = QFormLayout()
+        self.p1 = QLineEdit()
+        self.p1.setEchoMode(QLineEdit.Password)
+        form.addRow("New password:" if new else "Password:", self.p1)
+        self.p2 = None
+        if new:
+            self.p2 = QLineEdit()
+            self.p2.setEchoMode(QLineEdit.Password)
+            form.addRow("Type it again:", self.p2)
+        lay.addLayout(form)
+        self.err = QLabel("")
+        self.err.setStyleSheet(f"color: {RED};")
+        lay.addWidget(self.err)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.p1.setFocus()
+
+    def _ok(self):
+        if self.p2 is not None:
+            why = lock.check_strength(self.p1.text())
+            if why:
+                self.err.setText(why)
+                return
+            if self.p1.text() != self.p2.text():
+                self.err.setText("The two passwords are not the same.")
+                return
+        self.accept()
+
+    def password(self):
+        return self.p1.text()
 
 
 class Card(QFrame):
@@ -165,6 +213,7 @@ class Main(QMainWindow):
         self.worker = None
         self.status_worker = None
         self.state = {}
+        self._unlocked_until = 0.0
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -198,8 +247,10 @@ class Main(QMainWindow):
         self.b_test = big_button("Self-test (EICAR)", "tools-check-spelling",
                                  "Prove detection works with the harmless EICAR test file")
         self.b_uninst = big_button("Uninstall...", "edit-delete", "Remove Linux Guard from this computer")
+        self.b_bug = big_button("Report a bug...", "tools-report-bug",
+                                "Open the bug report form on GitHub and copy the details it needs")
         btns = [self.b_file, self.b_folder, self.b_quick, self.b_full, self.b_update, self.b_watch, self.b_email,
-                self.b_fw, self.b_check, self.b_test, self.b_uninst]
+                self.b_fw, self.b_check, self.b_test, self.b_bug, self.b_uninst]
         for i, b in enumerate(btns):
             grid.addWidget(b, i // 3, i % 3)
         v.addLayout(grid)
@@ -224,6 +275,7 @@ class Main(QMainWindow):
         self.b_check.clicked.connect(self.on_checkup)
         self.b_test.clicked.connect(self.on_test)
         self.b_uninst.clicked.connect(self.on_uninstall)
+        self.b_bug.clicked.connect(self.on_report_bug)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_status)
@@ -323,7 +375,67 @@ class Main(QMainWindow):
         self.s_int.setSuffix(" minutes")
         self.s_int.setValue(int(cfg.get("update_interval_min", 60)))
         form.addRow("Don't refresh more often than:", self.s_int)
+        self.s_auto = QCheckBox("Update the virus signatures automatically every 6 hours")
+        self.s_auto.setChecked(watch.timer_is_on())
+        form.addRow("", self.s_auto)
         outer.addLayout(form)
+
+        g = QGroupBox("Scheduled scan")
+        gf = QFormLayout(g)
+        self.s_sched = QComboBox()
+        for k, label in (("off", "Off"), ("daily", "Every day"), ("weekly", "Every week"),
+                         ("monthly", "Every month (on the 1st)"), ("yearly", "Every year (1 January)")):
+            self.s_sched.addItem(label, k)
+        self.s_sched.setCurrentIndex(max(0, self.s_sched.findData(cfg["schedule"])))
+        gf.addRow("How often:", self.s_sched)
+        self.s_stype = QComboBox()
+        self.s_stype.addItem("Quick scan (Downloads + places malware hides)", "quick")
+        self.s_stype.addItem("Full scan (whole home folder, slow)", "full")
+        self.s_stype.setCurrentIndex(max(0, self.s_stype.findData(cfg["schedule_type"])))
+        gf.addRow("Scan:", self.s_stype)
+        self.s_time = QTimeEdit()
+        self.s_time.setDisplayFormat("HH:mm")
+        hh, mm = cfg["schedule_time"].split(":")
+        self.s_time.setTime(QTime(int(hh), int(mm)))
+        gf.addRow("At:", self.s_time)
+        self.s_day = QComboBox()
+        for d in WEEKDAYS:
+            self.s_day.addItem(d, d)
+        self.s_day.setCurrentIndex(max(0, self.s_day.findData(cfg["schedule_weekday"])))
+        gf.addRow("Day (weekly):", self.s_day)
+        gf.addRow(QLabel("If the laptop is off at that time, the scan runs soon after it starts."))
+        outer.addWidget(g)
+
+        g = QGroupBox("USB drives and discs")
+        gf = QFormLayout(g)
+        self.s_usb = QCheckBox("Scan USB drives (USB-A and USB-C) and memory cards when they are opened")
+        self.s_usb.setChecked(bool(cfg.get("media_usb")))
+        self.s_opt = QCheckBox("Scan CDs and DVDs when they are opened")
+        self.s_opt.setChecked(bool(cfg.get("media_optical")))
+        self.s_mtype = QComboBox()
+        self.s_mtype.addItem("Quick (top folders, up to 20,000 files)", "quick")
+        self.s_mtype.addItem("Full (everything on the drive)", "full")
+        self.s_mtype.setCurrentIndex(max(0, self.s_mtype.findData(cfg["media_scan_type"])))
+        gf.addRow(self.s_usb)
+        gf.addRow(self.s_opt)
+        gf.addRow("Scan:", self.s_mtype)
+        outer.addWidget(g)
+
+        g = QGroupBox("Master password")
+        gl = QHBoxLayout(g)
+        self.l_lock = QLabel("")
+        self.l_lock.setWordWrap(True)
+        self.b_lock_set = QPushButton("Set...")
+        self.b_lock_off = QPushButton("Turn off...")
+        self.b_lock_reset = QPushButton("Forgot it...")
+        self.b_lock_set.clicked.connect(self.on_lock_set)
+        self.b_lock_off.clicked.connect(self.on_lock_off)
+        self.b_lock_reset.clicked.connect(self.on_lock_reset)
+        gl.addWidget(self.l_lock, 1)
+        for b in (self.b_lock_set, self.b_lock_off, self.b_lock_reset):
+            gl.addWidget(b)
+        outer.addWidget(g)
+        self._update_lock_widgets()
         b = QPushButton("Save settings")
         b.clicked.connect(self.on_save_settings)
         r = QHBoxLayout()
@@ -347,8 +459,10 @@ class Main(QMainWindow):
             "Linux scanner, so they stay in quarantine and are deleted after the time chosen above. Until then you "
             "can restore a false alarm from the Quarantine tab. YARA 'suspicious' matches are never auto-deleted.<br><br>"
             "<b>Honest limits</b><br>"
-            "No scanner catches everything, especially brand-new malware. Scans are on demand plus the Downloads "
-            "watch - files elsewhere are checked when you scan them. A big DDoS attack fills your internet line "
+            "No scanner catches everything, especially brand-new malware. Scans are on demand, scheduled, the "
+            "Downloads watch and USB drives / discs when they are opened - files elsewhere are checked when you scan "
+            "them. The master password stops other people switching Linux Guard off through the app; it can't stop "
+            "someone who is already logged in as you from deleting its settings in a terminal. A big DDoS attack fills your internet line "
             "before it reaches this laptop; only your internet provider can stop that. The firewall makes the laptop "
             "ignore uninvited connections and port scans, and your games/Steam keep working because outgoing "
             "connections are never blocked.")
@@ -356,7 +470,99 @@ class Main(QMainWindow):
         about.setTextFormat(Qt.RichText)
         outer.addWidget(about)
         outer.addStretch(1)
-        self.tabs.addTab(w, "Settings && help")
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setWidget(w)
+        self.tabs.addTab(sa, "Settings && help")
+
+    # ------------------------------------------------------------ master password
+    UNLOCK_SECS = 300            # after the right password, don't ask again for 5 minutes
+
+    def unlock(self, action):
+        """True if the action may go ahead. Asks for the master password when one is set."""
+        if not lock.is_set() or time.time() < self._unlocked_until:
+            return True
+
+        def ask(prompt):
+            d = PasswordDialog(self, "Master password", prompt)
+            return d.password() if d.exec() == QDialog.Accepted else None
+        ok, msg = lock.require(action, ask)
+        if ok:
+            self._unlocked_until = time.time() + self.UNLOCK_SECS
+        elif msg and not msg.startswith("Cancelled"):
+            QMessageBox.warning(self, APP_NAME, msg)
+        return ok
+
+    def _update_lock_widgets(self):
+        on = lock.is_set()
+        self.l_lock.setText("Set. It is asked before protection is switched off, settings change, a file is restored "
+                            "from quarantine or Linux Guard is uninstalled." if on else
+                            "Not set. Anyone using this computer can switch Linux Guard off.")
+        self.b_lock_set.setText("Change..." if on else "Set...")
+        self.b_lock_off.setEnabled(on)
+        self.b_lock_reset.setEnabled(on)
+
+    def on_lock_set(self):
+        cur = None
+        if lock.is_set():
+            d = PasswordDialog(self, "Master password", "Type the current master password:")
+            if d.exec() != QDialog.Accepted:
+                return
+            cur = d.password()
+            if not lock.verify(cur):
+                QMessageBox.warning(self, APP_NAME, "The current master password is wrong." +
+                                    (f" Wait {lock.paused_for()} s." if lock.paused_for() else ""))
+                return
+        d = PasswordDialog(self, "Master password",
+                           "Choose a master password. It is asked before anyone switches Linux Guard's protection off, "
+                           f"changes its settings or uninstalls it. At least {lock.MIN_LEN} characters.\n\n"
+                           "If you forget it, 'Forgot it...' removes it after the computer's administrator password.",
+                           new=True)
+        if d.exec() != QDialog.Accepted:
+            return
+        ok, msg = lock.set_password(d.password(), cur)
+        QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
+        self._update_lock_widgets()
+        self.refresh_log()
+
+    def on_lock_off(self):
+        d = PasswordDialog(self, "Master password", "Type the master password to turn it off:")
+        if d.exec() != QDialog.Accepted:
+            return
+        ok, msg = lock.remove(d.password())
+        QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
+        self._update_lock_widgets()
+        self.refresh_log()
+
+    def on_lock_reset(self):
+        if QMessageBox.question(self, APP_NAME, "Forgot the master password? It can be removed with the computer's "
+                                "administrator password (a password window appears).") != QMessageBox.Yes:
+            return
+        ok, msg = lock.reset_with_admin(gui=True)
+        QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
+        self._update_lock_widgets()
+        self.refresh_log()
+
+    def offer_master_password(self):
+        """Once, after protection is switched on: suggest a master password."""
+        cfg = load_config()
+        if lock.is_set() or not cfg.get("offer_master_password", True):
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText("Set a master password now? Then nobody else using this computer can switch Linux Guard off "
+                    "or change its settings.")
+        b_yes = box.addButton("Set password...", QMessageBox.AcceptRole)
+        box.addButton("Not now", QMessageBox.RejectRole)
+        b_never = box.addButton("Don't ask again", QMessageBox.DestructiveRole)
+        box.exec()
+        if box.clickedButton() is b_yes:
+            self.on_lock_set()
+        elif box.clickedButton() is b_never:
+            cfg["offer_master_password"] = False
+            save_config(cfg)
 
     # ------------------------------------------------------------ task plumbing
     def run_task(self, label, fn, *args, after=None):
@@ -483,6 +689,10 @@ class Main(QMainWindow):
         ok, msg = watch.watch_on() if on else watch.watch_off()
         if on and ok:
             watch.timer_on()
+            if watch.media_wanted():
+                mok, mmsg = watch.media_on()
+                w.say("USB drives and discs are scanned when they are opened." if mok else
+                      "USB / disc scanning could not be turned on: " + mmsg)
         if msg:
             w.say(msg)
         return (f"Downloads watch is {'ON' if on else 'OFF'}." if ok else "Could not change the Downloads watch: " + msg)
@@ -545,7 +755,11 @@ class Main(QMainWindow):
         self.run_task("Updating virus signatures", self._t_update)
 
     def on_watch(self):
-        self.run_task("Changing Downloads watch", self._t_watch, not self.state.get("watch"))
+        on = not self.state.get("watch")
+        if not on and not self.unlock("watch-off"):
+            return
+        self.run_task("Changing Downloads watch", self._t_watch, on,
+                      after=(lambda: QTimer.singleShot(500, self.offer_master_password)) if on else None)
 
     def on_email(self):
         self._last_mail = []
@@ -560,6 +774,8 @@ class Main(QMainWindow):
         else:
             q = ("Harden the firewall? Uninvited incoming connections will be dropped; web, Steam and games keep "
                  "working. A password window will appear.")
+        if hardened and not self.unlock("firewall-undo"):
+            return
         if QMessageBox.question(self, APP_NAME, q) == QMessageBox.Yes:
             self.run_task("Undoing firewall changes" if hardened else "Hardening the firewall", self._t_fw, not hardened)
 
@@ -571,6 +787,20 @@ class Main(QMainWindow):
         self._last_dets = []
         self.run_task("Self-test with EICAR", self._t_test, after=lambda: self.show_detections(self._last_dets))
 
+    def on_report_bug(self):
+        txt = cli.bug_report_text()
+        QGuiApplication.clipboard().setText(txt)
+        opened = cli.open_url(cli.BUG_URL)
+        box = QMessageBox(self)
+        box.setWindowTitle("Report a bug")
+        box.setText(("The bug report form is opening in your web browser (you need a GitHub account).\n\n" if opened else
+                     f"Open this page to write the report:\n{cli.BUG_URL}\n\n") +
+                    "The details below are already copied: paste them into the 'Status output' box of the form. "
+                    "Home folder paths are shown as ~.\n\nSecurity problems: please report them privately "
+                    "(see SECURITY.md), not as a public bug.")
+        box.setDetailedText(txt)
+        box.exec()
+
     def _t_uninstall(self, w, purge, remove_app):
         todo = desktop.uninstall(w.say, purge=purge, remove_app=remove_app, gui=True)
         for t in todo:
@@ -578,6 +808,8 @@ class Main(QMainWindow):
         return "Uninstall finished." if not todo else "Uninstall finished, but something needs doing by hand (see messages)."
 
     def on_uninstall(self):
+        if not self.unlock("uninstall"):
+            return
         box = QMessageBox(self)
         box.setWindowTitle("Uninstall Linux Guard")
         box.setIcon(QMessageBox.Warning)
@@ -604,6 +836,8 @@ class Main(QMainWindow):
         if not qid:
             return
         m = quarantine.get_item(qid) or {}
+        if not self.unlock("restore"):
+            return
         if QMessageBox.warning(self, APP_NAME, f"Restore this file?\n\n{m.get('original_path')}\nDetected as: "
                                f"{m.get('threat')}\n\nOnly do this if you are sure it is a false alarm.",
                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
@@ -621,29 +855,82 @@ class Main(QMainWindow):
 
     def on_qdelete_all(self):
         items = quarantine.list_items()
+        if items and not self.unlock("quarantine-delete-all"):
+            return
         if items and QMessageBox.question(self, APP_NAME, f"Delete all {len(items)} quarantined items for good?") == QMessageBox.Yes:
             for m in items:
                 quarantine.delete_item(m["id"])
             self.refresh_quarantine()
             self.refresh_log()
 
+    def settings_from_widgets(self, cfg):
+        """The settings as shown in the Settings tab (applied to a copy of cfg)."""
+        new = dict(cfg)
+        new["auto_delete_days"] = int(self.s_delete.currentData())
+        y = self.s_yara.currentData()
+        new["use_yara"] = y != "off"
+        if y != "off":
+            new["yara_action"] = y
+        new["email_client"] = self.s_mail.currentData()
+        new["steam_lan"] = self.s_steam.isChecked()
+        new["update_before_scan"] = self.s_upd.isChecked()
+        new["update_interval_min"] = int(self.s_int.value())
+        new["schedule"] = self.s_sched.currentData()
+        new["schedule_type"] = self.s_stype.currentData()
+        new["schedule_time"] = self.s_time.time().toString("HH:mm")
+        new["schedule_weekday"] = self.s_day.currentData()
+        new["media_usb"] = self.s_usb.isChecked()
+        new["media_optical"] = self.s_opt.isChecked()
+        new["media_scan_type"] = self.s_mtype.currentData()
+        return new
+
     def on_save_settings(self):
         cfg = load_config()
-        cfg["auto_delete_days"] = int(self.s_delete.currentData())
-        y = self.s_yara.currentData()
-        cfg["use_yara"] = y != "off"
-        if y != "off":
-            cfg["yara_action"] = y
-        cfg["email_client"] = self.s_mail.currentData()
-        cfg["steam_lan"] = self.s_steam.isChecked()
-        cfg["update_before_scan"] = self.s_upd.isChecked()
-        cfg["update_interval_min"] = int(self.s_int.value())
-        save_config(cfg)
-        log_action("settings", detail=f"auto-delete={cfg['auto_delete_days']} yara={y} email={cfg['email_client']} "
-                                      f"steam_lan={cfg['steam_lan']}")
+        new = self.settings_from_widgets(cfg)
+        timer_was = bool(self.state.get("timer")) if "timer" in self.state else watch.timer_is_on()
+        timer_now = self.s_auto.isChecked()
+        changed = {k for k in new if new[k] != cfg.get(k)}
+        if not changed and timer_was == timer_now:
+            self.statusBar().showMessage("Nothing to save - no setting was changed.", 8000)
+            return
+        if not self.unlock("settings"):
+            return
+        save_config(new)
+        log_action("settings", detail=", ".join(f"{k}={new[k]}" for k in sorted(changed)) +
+                   (f" auto_update={timer_now}" if timer_was != timer_now else ""))
+        sched = changed & {"schedule", "schedule_type", "schedule_time", "schedule_weekday"}
+        med = changed & {"media_usb", "media_optical", "media_scan_type"}
+        turned_on = (sched and new["schedule"] != "off") or (med and watch.media_wanted(new))
+        if sched or med or timer_was != timer_now:
+            self.run_task("Applying settings", self._t_apply, bool(sched), bool(med),
+                          timer_now if timer_was != timer_now else None,
+                          after=(lambda: QTimer.singleShot(500, self.offer_master_password)) if turned_on else None)
         self.statusBar().showMessage("Settings saved." + (" Press 'Harden firewall' again to apply the Steam setting."
-                                                          if self.state.get("fw", {}).get("hardened") else ""), 10000)
+                                                          if self.state.get("fw", {}).get("hardened") and
+                                                          "steam_lan" in changed else ""), 10000)
         self.refresh_status()
+
+    def _t_apply(self, w, sched, med, timer):
+        msgs = []
+        try:
+            if sched:
+                ok, m = watch.schedule_apply()
+                st = watch.schedule_text()
+                msgs.append(("Scheduled scan: " + ("off" if st == "off" else st)) if ok else
+                            "Scheduled scan could not be changed: " + m)
+            if med:
+                ok, m = watch.media_apply()
+                msgs.append(("USB / disc scanning: " + ("on" if watch.media_wanted() else "off")) if ok else
+                            "USB / disc scanning could not be changed: " + m)
+            if timer is not None:
+                ok, m = watch.timer_on() if timer else watch.timer_off()
+                msgs.append(("Automatic updates: " + ("on" if timer else "off")) if ok else
+                            "Automatic updates could not be changed: " + m)
+        except RuntimeError as e:          # not running from the AppImage
+            msgs.append(f"Settings saved, but the background service could not be changed: {e}")
+        for m in msgs:
+            w.say(m)
+        return "; ".join(msgs) or "Settings saved."
 
     # ------------------------------------------------------------ refresh
     def refresh_status(self):
@@ -675,8 +962,17 @@ class Main(QMainWindow):
                            + (f"\nLast refresh: {engine._ago(info['last_ok'])}" if info.get("last_ok") else ""))
         else:
             self.c_sig.set("Missing", RED, "Press 'Update signatures'")
+        cfg = st["cfg"]
+        sched = watch.schedule_text(cfg)
+        kinds = [x for x, on in (("USB", cfg.get("media_usb")), ("discs", cfg.get("media_optical"))) if on]
         self.c_watch.set("ON" if st["watch"] else "OFF", GREEN if st["watch"] else ORANGE,
-                         ", ".join(map(str, watch_dirs(st["cfg"]))))
+                         ", ".join(map(str, watch_dirs(cfg))) +
+                         "\nUSB / disc scan: " + (("on" if st.get("media") else "off") +
+                                                  (f" ({' + '.join(kinds)})" if kinds and st.get("media") else "")
+                                                  if kinds else "off") +
+                         "\nScheduled: " + (sched if sched != "off" else "off") +
+                         ("" if sched == "off" or st.get("schedule") else " (timer not running)") +
+                         ("\nMaster password: set" if st.get("locked") else ""))
         self.b_watch.setText("Downloads watch: ON (turn off)" if st["watch"] else "Downloads watch: OFF (turn on)")
         fw = st["fw"]
         if not fw.get("available"):
@@ -724,7 +1020,117 @@ class Main(QMainWindow):
         QTimer.singleShot(1500, self.ask_startup)
 
 
-def dark_mode():
+def shipped_platform_themes():
+    """Platform theme plugins that came with our Qt (e.g. {'xdgdesktopportal', 'gtk3'})."""
+    import PySide6
+    d = Path(PySide6.__file__).parent / "Qt" / "plugins" / "platformthemes"
+    try:
+        return {f.name[4:].split(".so")[0] for f in d.iterdir() if f.name.startswith("libq") and ".so" in f.name}
+    except OSError:
+        return set()
+
+
+def _have_system_lib(name):
+    import ctypes
+    try:
+        ctypes.CDLL(name)
+        return True
+    except OSError:
+        return False
+
+
+def portal_available():
+    """True if the desktop portal is on the session bus (or can be started). Without it the
+    xdgdesktopportal theme only prints warnings, so it is not used then."""
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not os.path.exists(f"/run/user/{os.getuid()}/bus"):
+        return False
+    import shutil
+    name = "org.freedesktop.portal.Desktop"
+    if shutil.which("gdbus"):
+        base = ["gdbus", "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.DBus",
+                "--object-path", "/org/freedesktop/DBus", "--method"]
+        return ("true" in _run_quiet(base + ["org.freedesktop.DBus.NameHasOwner", name]) or
+                name in _run_quiet(base + ["org.freedesktop.DBus.ListActivatableNames"]))
+    if shutil.which("dbus-send"):
+        base = ["dbus-send", "--session", "--print-reply", "--reply-timeout=2000", "--dest=org.freedesktop.DBus",
+                "/org/freedesktop/DBus"]
+        return ("boolean true" in _run_quiet(base + ["org.freedesktop.DBus.NameHasOwner", f"string:{name}"]) or
+                name in _run_quiet(base + ["org.freedesktop.DBus.ListActivatableNames"]))
+    if shutil.which("busctl"):
+        return name in _run_quiet(["busctl", "--user", "list", "--acquired", "--activatable", "--no-pager"])
+    return True                                        # can't ask; a normal desktop has one
+
+
+def choose_platform_theme(wanted, shipped, desktop="", have_gtk3=None, portal=None):
+    """The QT_QPA_PLATFORMTHEME to use. A theme we ship is kept; gtk3 is used on GNOME-like desktops when
+    GTK 3 is installed; everything else (kvantum, qt5ct, qt6ct, kde, gnome, breeze...) becomes
+    xdgdesktopportal, or nothing if that is missing too. Never a name Qt can't load."""
+    wanted = (wanted or "").strip().lower()
+    if wanted in shipped and (wanted != "gtk3" or (have_gtk3 if have_gtk3 is not None
+                                                  else _have_system_lib("libgtk-3.so.0"))):
+        return wanted
+    gnome_like = any(x in desktop.lower() for x in ("gnome", "unity", "cinnamon", "mate", "xfce", "budgie", "pantheon"))
+    if gnome_like and "gtk3" in shipped and (have_gtk3 if have_gtk3 is not None else _have_system_lib("libgtk-3.so.0")):
+        return "gtk3"
+    if "xdgdesktopportal" in shipped and (portal if portal is not None else portal_available()):
+        return "xdgdesktopportal"
+    return ""
+
+
+def setup_qt_env():
+    """Before QApplication: drop style / theme names Qt would warn about, pick a platform theme we ship."""
+    orig_theme = os.environ.get("LG_ORIG_QPA_THEME", os.environ.get("QT_QPA_PLATFORMTHEME", ""))
+    os.environ.pop("QT_STYLE_OVERRIDE", None)          # we always use Fusion; avoids "invalid style override"
+    theme = choose_platform_theme(orig_theme, shipped_platform_themes(), os.environ.get("XDG_CURRENT_DESKTOP", ""))
+    rules = os.environ.get("QT_LOGGING_RULES", "")
+    quiet = "qt.qpa.theme.gnome.warning=false;qt.qpa.theme.dbus.warning=false"
+    os.environ["QT_LOGGING_RULES"] = f"{rules};{quiet}" if rules else quiet
+    if theme:
+        os.environ["QT_QPA_PLATFORMTHEME"] = theme
+    else:
+        os.environ.pop("QT_QPA_PLATFORMTHEME", None)
+    return theme
+
+
+def _run_quiet(cmd):
+    import subprocess
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def dark_mode(app=None):
+    """True if the desktop prefers dark colours. Asked in this order: LG_DARK=1/0, Qt's own answer from the
+    platform theme, the desktop portal, GNOME's setting, GTK_THEME, KDE's colour scheme, a dark style name."""
+    v = os.environ.get("LG_DARK")
+    if v in ("0", "1"):
+        return v == "1"
+    try:
+        cs = (app or QGuiApplication.instance()).styleHints().colorScheme()
+        if cs == Qt.ColorScheme.Dark:
+            return True
+        if cs == Qt.ColorScheme.Light:
+            return False
+    except Exception:
+        pass
+    out = _run_quiet(["gdbus", "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.portal.Desktop",
+                      "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                      "org.freedesktop.portal.Settings.ReadOne", "org.freedesktop.appearance", "color-scheme"])
+    if "uint32 1" in out:
+        return True
+    if "uint32 2" in out:
+        return False
+    out = _run_quiet(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+    if "prefer-dark" in out:
+        return True
+    if "default" in out or "prefer-light" in out:
+        gtk = _run_quiet(["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"]).lower()
+        if "dark" in gtk:
+            return True
+    gt = os.environ.get("GTK_THEME", "").lower()
+    if gt.endswith(":dark") or "-dark" in gt:
+        return True
     try:
         txt = (HOME / ".config/kdeglobals").read_text(errors="ignore")
         for ln in txt.splitlines():
@@ -733,13 +1139,15 @@ def dark_mode():
                     return True
     except OSError:
         pass
-    return False
+    style = (os.environ.get("LG_ORIG_STYLE") or "").lower()
+    return "dark" in style
 
 
 def apply_palette(app):
-    app.setStyle("Fusion")
-    if not dark_mode():
-        return
+    app.setStyle("Fusion")                             # built into Qt, always there: same look on every desktop
+    if not dark_mode(app):
+        app.setPalette(app.style().standardPalette())  # Fusion's own light colours, whatever the theme says
+        return False
     p = QPalette()
     base, win, text = QColor(35, 38, 41), QColor(42, 46, 50), QColor(230, 230, 230)
     for role, col in ((QPalette.Window, win), (QPalette.WindowText, text), (QPalette.Base, base),
@@ -748,11 +1156,15 @@ def apply_palette(app):
                       (QPalette.Highlight, QColor(61, 174, 233)), (QPalette.HighlightedText, QColor(0, 0, 0)),
                       (QPalette.Mid, QColor(150, 150, 150))):
         p.setColor(role, col)
-    p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(120, 120, 120))
+    for role in (QPalette.ButtonText, QPalette.WindowText, QPalette.Text):
+        p.setColor(QPalette.Disabled, role, QColor(120, 120, 120))
+    p.setColor(QPalette.Link, QColor(61, 174, 233))
     app.setPalette(p)
+    return True
 
 
 def main():
+    setup_qt_env()
     QGuiApplication.setDesktopFileName(desktop.APP_ID)   # Wayland app id -> taskbar icon (matches the .desktop file name)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("linux-guard")
@@ -760,6 +1172,10 @@ def main():
     if not QIcon.themeName():
         QIcon.setThemeName("breeze")
     apply_palette(app)
+    try:                                               # follow a dark/light switch while the window is open
+        app.styleHints().colorSchemeChanged.connect(lambda *_a: apply_palette(app))
+    except AttributeError:
+        pass
     w = Main()
     w.show()
     return app.exec()

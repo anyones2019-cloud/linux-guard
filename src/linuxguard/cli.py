@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Command line + simple numbered menu."""
-import argparse, os, shutil, sys, tempfile, time, zipfile
+import argparse, getpass, os, shutil, sys, tempfile, time, zipfile
 from pathlib import Path
 
 from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, delete_label, DELETE_CHOICES, read_log, read_state,
-                     downloads_dir, watch_dirs, log_action, DATA, HOME)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer
+                     downloads_dir, watch_dirs, log_action, notify, write_state, valid_time, DATA, HOME, SCHEDULES,
+                     WEEKDAYS)
+from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media
 
 EXE = "Linux-Guard-x86_64.AppImage"
 LAST_TEST_DETS = []
@@ -21,6 +22,33 @@ def say(*a):
         print(" ".join(str(x) for x in a).encode(enc, "backslashreplace").decode(enc), flush=True)
     except BrokenPipeError:
         raise SystemExit(0)
+
+
+def ask_password(prompt):
+    """Read a password: hidden from a terminal, or one line from a pipe. None = cancelled / nothing given."""
+    try:
+        if sys.stdin.isatty():
+            return getpass.getpass(prompt + " ")
+        ln = sys.stdin.readline()
+        return ln.rstrip("\n") if ln else None
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def unlock(action):
+    """True if the action may go ahead (no master password set, or the right one was typed)."""
+    ok, msg = lock.require(action, ask_password)
+    if not ok:
+        say(msg)
+    return ok
+
+
+def offer_master_password():
+    """After protection is switched on: suggest a master password once (terminal only)."""
+    cfg = load_config()
+    if lock.is_set() or not cfg.get("offer_master_password", True):
+        return
+    say("Tip: set a master password so nobody else can switch this off: lock set")
 
 
 class TermProgress:
@@ -171,8 +199,15 @@ def cmd_watch(action):
         say(f"Downloads watch is {'ON' if ok else 'NOT on: ' + msg}. Watching: " + ", ".join(map(str, watch_dirs())))
         if ok:
             say("New files are scanned a few seconds after they finish downloading; you get a pop-up if anything is found.")
+            if watch.media_wanted():
+                mok, mmsg = watch.media_on()
+                say("USB drives and discs are scanned when they are opened." if mok else
+                    "USB / disc scanning could not be turned on: " + mmsg)
+            offer_master_password()
         return 0 if ok else 1
     if action == "off":
+        if not unlock("watch-off"):
+            return 1
         ok, msg = watch.watch_off()
         say("Downloads watch is OFF." if ok else "Could not turn it off: " + msg)
         return 0 if ok else 1
@@ -252,6 +287,8 @@ def cmd_quarantine(action="list", qid=None):
         say(f"Deleted {quarantine.purge_due()} item(s) whose grace period ended.")
         return 0
     if action == "delete-all":
+        if not unlock("quarantine-delete-all"):
+            return 1
         n = sum(quarantine.delete_item(m["id"]) for m in quarantine.list_items())
         say(f"Deleted {n} item(s).")
         return 0
@@ -259,6 +296,8 @@ def cmd_quarantine(action="list", qid=None):
         say("Give the quarantine ID (see: quarantine list)")
         return 2
     if action == "restore":
+        if not unlock("restore"):
+            return 1
         path, msg = quarantine.restore(qid)
         say(f"Restored to {path}. It won't be flagged again." if path else msg)
         return 0 if path else 1
@@ -287,6 +326,8 @@ def cmd_firewall(action, steam_lan=None):
             firewall.check_outbound(say)
         return 0 if ok else 1
     if action == "undo":
+        if not unlock("firewall-undo"):
+            return 1
         ok, msg = firewall.undo(out=say)
         say(msg)
         return 0 if ok else 1
@@ -368,6 +409,13 @@ def status_lines():
                                          if cfg.get("update_before_scan", True) else "OFF"))
     L.append(f"  Downloads watch  : {'ON' if watch.watch_is_on() else 'OFF'}  ({', '.join(map(str, watch_dirs(cfg)))})")
     L.append(f"  Auto-updates     : {'ON (every 6 hours)' if watch.timer_is_on() else 'OFF'}")
+    sched = watch.schedule_text(cfg)
+    L.append("  Scheduled scan   : " + ("OFF" if sched == "off" else
+                                       sched + ("" if watch.schedule_is_on() else "  (timer not running - run: schedule apply)")))
+    kinds = [x for x, on in (("USB drives / cards", cfg.get("media_usb")), ("discs", cfg.get("media_optical"))) if on]
+    L.append("  USB / disc scan  : " + ((("ON" if watch.media_is_on() else "OFF (service not running)") +
+                                         f" - {' and '.join(kinds)}, {cfg.get('media_scan_type')} scan") if kinds else "OFF"))
+    L.append("  Master password  : " + ("set" if lock.is_set() else "not set"))
     st = firewall.status()
     L.append("  Firewall         : " + ("HARDENED" if st.get("hardened") else
                                        ("not running!" if st["available"] and not st["running"] else
@@ -398,6 +446,8 @@ def cmd_settings(args):
         say("             settings scan-update on|off | settings update-interval 60 (minutes)")
         return 0
     key, val = args[0], (args[1] if len(args) > 1 else "")
+    if not unlock("settings"):
+        return 1
     if key in ("auto-delete", "update-interval"):
         try:
             days = -1 if (key == "auto-delete" and val in ("never", "-1")) else int(val)
@@ -445,7 +495,7 @@ def cmd_settings(args):
 def cmd_uninstall(purge=False, remove_app=False, keep_firewall=False, yes=False):
     """Remove Linux Guard: services, menu entries, firewall zone; optionally data and the app file."""
     say("Uninstall will:")
-    say("  - stop and remove the Downloads watch and the automatic update timer")
+    say("  - stop and remove the Downloads watch, the automatic update timer, the scheduled scan and the USB / disc scanner")
     say("  - remove the app-menu entry and desktop icon")
     if not keep_firewall:
         say("  - put the firewall back to its previous default zone and delete the 'linux-guard' zone (asks for your password)")
@@ -453,6 +503,8 @@ def cmd_uninstall(purge=False, remove_app=False, keep_firewall=False, yes=False)
         say(f"  - DELETE signatures, settings, log and the quarantine ({DATA}) - quarantined files are deleted too")
     if remove_app:
         say("  - delete the Linux Guard app file itself")
+    if lock.is_set() and not unlock("uninstall"):
+        return 1
     if not yes:
         if not sys.stdin.isatty():
             say("Run it from a terminal, or add --yes to go ahead without this question.")
@@ -496,6 +548,7 @@ def menu():
   7) Firewall: harden / status / undo
   8) Security check-up
   9) Self-test (EICAR)
+  s) Scheduled scan       m) USB / disc scanning       p) Master password       b) Report a bug
   u) Uninstall Linux Guard
   0) Exit""")
         try:
@@ -528,12 +581,358 @@ def menu():
             cmd_checkup()
         elif c == "9":
             cmd_test()
+        elif c == "b":
+            cmd_report_bug()
+        elif c == "s":
+            cmd_schedule("status")
+            a = input("off / daily / weekly / monthly / yearly (Enter = no change): ").strip().lower()
+            if a in SCHEDULES:
+                t = input("quick or full scan? [quick]: ").strip().lower() or "quick"
+                at = input("time HH:MM [12:30]: ").strip() or "12:30"
+                cmd_schedule(a, t if t in ("quick", "full") else "quick", at if valid_time(at) else "12:30")
+        elif c == "m":
+            cmd_media("status")
+            a = input("on / off / scan (Enter = back): ").strip().lower()
+            if a in ("on", "off", "scan"):
+                cmd_media(a)
+        elif c == "p":
+            cmd_lock("status")
+            a = input("set / change / off (Enter = back): ").strip().lower()
+            if a in ("set", "change", "off"):
+                cmd_lock(a)
         elif c == "u":
             purge = input("Also delete signatures, settings and the quarantine (quarantined files are deleted)? [y/N]: ").strip().lower().startswith("y")
             app = input("Also delete the Linux Guard app file itself? [y/N]: ").strip().lower().startswith("y")
             cmd_uninstall(purge, app)
         elif c == "0":
             return 0
+
+
+def cmd_schedule(how=None, scan_type=None, at=None, day=None):
+    """Show or change the scheduled scan."""
+    cfg = load_config()
+    if how in (None, "status"):
+        st = watch.schedule_text(cfg)
+        say("Scheduled scan: " + ("OFF" if st == "off" else st))
+        if st != "off":
+            a, e = watch.unit_state(watch.SCAN_TIMER)
+            say(f"  timer {a}, {e}")
+        last = read_state("last_scheduled_scan.json")
+        if last and last.get("time"):
+            say("  last run: " + time.strftime("%Y-%m-%d %H:%M", time.localtime(last["time"])) +
+                f" ({last.get('type')}, {last.get('scanned', 0)} files, {last.get('found', 0)} found)")
+        say("Change with: schedule daily|weekly|monthly|yearly [--type quick|full] [--time HH:MM] [--day Mon]"
+            " | schedule off")
+        return 0
+    if how != "apply":
+        if scan_type and scan_type not in ("quick", "full"):
+            say("--type must be quick or full")
+            return 2
+        if at and not valid_time(at):
+            say("--time must look like 12:30 (24-hour clock)")
+            return 2
+        if day and day.capitalize()[:3] not in WEEKDAYS:
+            say("--day must be one of: " + " ".join(WEEKDAYS))
+            return 2
+        if not unlock("schedule"):
+            return 1
+        cfg["schedule"] = how
+        if scan_type:
+            cfg["schedule_type"] = scan_type
+        if at:
+            hh, mm = at.split(":")
+            cfg["schedule_time"] = f"{int(hh):02d}:{mm}"
+        if day:
+            cfg["schedule_weekday"] = day.capitalize()[:3]
+        save_config(cfg)
+        log_action("settings", detail="schedule = " + watch.schedule_text(cfg))
+    ok, msg = watch.schedule_apply(cfg)
+    st = watch.schedule_text(cfg)
+    if ok:
+        say("Scheduled scan is OFF." if st == "off" else f"Scheduled scan is ON: {st}. A laptop that was off at that "
+            "time runs the scan soon after it starts.")
+        if st != "off":
+            offer_master_password()
+    else:
+        say("The setting is saved, but the timer could not be changed: " + msg)
+    return 0 if ok else 1
+
+
+def cmd_scheduled_scan():
+    """Run by the scan timer: the scan type from the settings, with desktop notifications."""
+    prepare()
+    cfg = load_config()
+    how = cfg.get("schedule_type", "quick")
+    engine.refresh_if_needed(out=(lambda *a: None))   # same rules as any scan (setting, interval, back-off)
+    if not engine.have_signatures():
+        notify("Linux Guard", "Scheduled scan skipped: no virus signatures yet. Connect to the internet and update.")
+        say("no virus signatures - scheduled scan skipped")
+        return 2
+    if how == "full":
+        paths, skip = [str(HOME)], cfg.get("scan_exclude") or []
+    else:
+        paths, skip = checkup.quick_targets(), None
+    notify("Linux Guard", f"Scheduled {how} scan started.")
+    say(f"scheduled {how} scan: " + ", ".join(paths))
+    log_action("scheduled-scan-start", detail=how)
+    res = engine.scan_paths(paths, skip_dirs=skip)
+    if res.detections:
+        quarantine.apply_policy_all(res.detections, source="scheduled", notify_user=True)
+        for d in res.detections:
+            say(f"FOUND {d.threat} in {d.path} -> {d.action}")
+    if res.engine_failed and not res.detections:
+        notify("Linux Guard", "The scheduled scan could not check your files (the virus scanner failed). "
+               "Open Linux Guard for details.", "critical")
+        say("the virus scanner failed: " + "; ".join(res.errors[:2]))
+    elif not res.detections:
+        notify("Linux Guard", f"Scheduled {how} scan finished: {res.scanned} file(s), no threats found.")
+    else:
+        notify("Linux Guard", f"Scheduled {how} scan finished: {len(res.detections)} threat(s) found and dealt with.",
+               "critical")
+    try:
+        write_state("last_scheduled_scan.json", {"time": time.time(), "type": how, "scanned": res.scanned,
+                                                 "found": len(res.detections), "failed": res.engine_failed})
+    except OSError:
+        pass
+    log_action("scheduled-scan", detail=f"{how}: {res.scanned} files, {len(res.detections)} found")
+    say(f"scanned {res.scanned} file(s) in {res.seconds:.0f} s, {len(res.detections)} found")
+    return 1 if any(d.kind == "malware" for d in res.detections) else (2 if res.engine_failed else 0)
+
+
+def cmd_media(action="status", value=None):
+    """USB drives (USB-A / USB-C), memory cards and discs."""
+    cfg = load_config()
+    if action == "status":
+        a, e = watch.unit_state(watch.MEDIA_UNIT)
+        say(f"USB / disc scanning: service {a}, {e}")
+        say(f"  USB drives and memory cards: {'ON' if cfg.get('media_usb') else 'OFF'}")
+        say(f"  CDs and DVDs               : {'ON' if cfg.get('media_optical') else 'OFF'}")
+        say(f"  scan type                  : {cfg.get('media_scan_type')}")
+        for m in media.removable_mounts(cfg):
+            say(f"  mounted now: {m.what} at {m.dest} ({m.source})")
+        say("Change with: media on|off | media usb on|off | media disc on|off | media type quick|full | media scan")
+        return 0
+    if action == "scan":
+        prepare()
+        res = media.scan_now(cfg, log=say)
+        if not res:
+            say("No USB drive, memory card or disc is mounted (open it in Dolphin first), "
+                "or scanning that kind of drive is switched off.")
+            return 0
+        return 1 if any(r and any(d.kind == "malware" for d in r.detections) for _m, r in res) else 0
+    if action == "on":
+        if not (cfg.get("media_usb") or cfg.get("media_optical")):
+            cfg["media_usb"] = cfg["media_optical"] = True
+            save_config(cfg)
+        ok, msg = watch.media_on()
+        say("USB drives, memory cards and discs are now scanned when they are opened." if ok else
+            "Could not turn it on: " + msg)
+        if ok:
+            offer_master_password()
+        return 0 if ok else 1
+    if not unlock("media"):
+        return 1
+    if action == "off":
+        ok, msg = watch.media_off()
+        say("USB / disc scanning is OFF." if ok else "Could not turn it off: " + msg)
+        return 0 if ok else 1
+    if action in ("usb", "disc"):
+        if value not in ("on", "off"):
+            say(f"media {action} needs on or off")
+            return 2
+        cfg["media_usb" if action == "usb" else "media_optical"] = value == "on"
+    elif action == "type":
+        if value not in ("quick", "full"):
+            say("media type needs quick or full")
+            return 2
+        cfg["media_scan_type"] = value
+    save_config(cfg)
+    log_action("settings", detail=f"media {action} = {value}")
+    if watch.unit_state(watch.MEDIA_UNIT)[1] == "enabled" or watch.media_is_on():
+        ok, msg = watch.media_apply(cfg)
+        if not ok:
+            say("Saved, but the service could not be updated: " + msg)
+    say(f"Saved: media {action} = {value}")
+    return 0
+
+
+def cmd_media_run():
+    prepare()
+
+    def log(m):
+        print(time.strftime("%H:%M:%S ") + m, flush=True)
+    media.run_media(log=log)
+    return 0
+
+
+def cmd_updates(action="status"):
+    if action == "on":
+        ok, msg = watch.timer_on()
+        say("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
+        return 0 if ok else 1
+    if action == "off":
+        if not unlock("timer-off"):
+            return 1
+        ok, msg = watch.timer_off()
+        say("Automatic signature updates are OFF." if ok else "Could not turn them off: " + msg)
+        return 0 if ok else 1
+    a, e = watch.unit_state(watch.UPD_TIMER)
+    say(f"Automatic signature updates: {'ON' if a == 'active' else 'OFF'} (timer {a}, {e})")
+    return 0
+
+
+def cmd_lock(action="status"):
+    """Master password: set | change | off | status | reset (forgotten: needs the administrator password)."""
+    if action == "status":
+        say("Master password: " + ("set" if lock.is_set() else "not set"))
+        if lock.is_set():
+            say("It is asked before: " + "; ".join(lock.ACTIONS[k] for k in
+                                                   ("watch-off", "timer-off", "schedule", "media", "firewall-undo",
+                                                    "settings", "restore", "uninstall")) + ".")
+        else:
+            say("Set one with: lock set")
+        return 0
+    if action == "reset":
+        ok, msg = lock.reset_with_admin()
+        say(msg)
+        return 0 if ok else 1
+    if action == "off":
+        if not lock.is_set():
+            say("No master password is set.")
+            return 0
+        pw = ask_password("Current master password:")
+        ok, msg = lock.remove(pw)
+        say(msg)
+        return 0 if ok else 1
+    if action in ("set", "change"):
+        cur = None
+        if lock.is_set():
+            cur = ask_password("Current master password:")
+            if cur is None or not lock.verify(cur):
+                say("The current master password is wrong." + (f" Wait {lock.paused_for()} s." if lock.paused_for() else ""))
+                return 1
+        new = ask_password(f"New master password (at least {lock.MIN_LEN} characters):")
+        if new is None:
+            say("Cancelled.")
+            return 1
+        why = lock.check_strength(new)
+        if why:
+            say(why)
+            return 2
+        again = ask_password("Type it again:")
+        if again != new:
+            say("The two passwords are not the same - nothing was changed.")
+            return 2
+        ok, msg = lock.set_password(new, cur)
+        say(msg + (" It is asked before Linux Guard's protection is switched off or its settings change. If you "
+                   "forget it: lock reset (needs the computer's administrator password)." if ok else ""))
+        return 0 if ok else 1
+    return 2
+
+
+BUG_URL = "https://github.com/anyones2019-cloud/linux-guard/issues/new?template=bug_report.yml"
+
+
+def redact(text):
+    """Home folder paths become ~ (and the user name is left out) before anything is shared."""
+    home = str(HOME).rstrip("/")
+    out = text.replace(home + "/", "~/")
+    out = out.replace(home, "~")
+    user = os.environ.get("USER") or os.path.basename(home)
+    if user and len(user) > 2:
+        out = out.replace(f"/run/media/{user}/", "/run/media/USER/").replace(f"/media/{user}/", "/media/USER/")
+    return out
+
+
+def bug_report_text():
+    """Version, system and status lines for a bug report (home paths redacted)."""
+    import platform
+    distro = ""
+    try:
+        for ln in open("/etc/os-release", encoding="utf-8", errors="replace"):
+            if ln.startswith("PRETTY_NAME="):
+                distro = ln.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    r = engine.run([engine.clam_bin("clamscan"), "--version"], env=engine.clam_env(), timeout=30)
+    L = [f"Linux Guard {__version__}",
+         f"System: {distro or 'unknown'}; kernel {platform.release()}; "
+         f"desktop {os.environ.get('XDG_CURRENT_DESKTOP', '?')} ({os.environ.get('XDG_SESSION_TYPE', '?')})",
+         f"ClamAV: {r.stdout.strip() or 'not found'}", ""]
+    try:
+        L += status_lines()
+    except Exception as e:
+        L.append(f"(status could not be read: {type(e).__name__}: {e})")
+    L += ["", "Last log lines:"]
+    for rec in read_log(15):
+        L.append(f"{rec.get('time', '')}  {rec.get('action', '')}  {rec.get('path', '')}  {rec.get('detail', '')}")
+    return redact("\n".join(L))
+
+
+def open_url(url):
+    """Open a web page in the user's browser. True if a browser could be asked to."""
+    for cmd in (["xdg-open", url], ["kde-open", url], ["gio", "open", url]):
+        if shutil.which(cmd[0]):
+            env = dict(os.environ)
+            for k in ("LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "QT_QPA_PLATFORMTHEME", "QT_QPA_PLATFORM"):
+                env.pop(k, None)              # the browser must not inherit the AppImage's settings
+            try:
+                import subprocess
+                subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+                return True
+            except OSError:
+                continue
+    return False
+
+
+def cmd_report_bug(no_browser=False):
+    say("Thanks for reporting a problem. Copy everything between the lines into the bug report")
+    say("(home folder paths are shown as ~):")
+    say("-" * 70)
+    say(bug_report_text())
+    say("-" * 70)
+    if not no_browser and open_url(BUG_URL):
+        say("The bug report form is opening in your web browser (you need a GitHub account).")
+    else:
+        say("Open this page to write the report: " + BUG_URL)
+    say("Security problems: please don't post them publicly - see SECURITY.md (private reporting on GitHub).")
+    return 0
+
+
+def cmd_gui_check(seconds=3.0, screenshot=None):
+    """Open the window, let it run for a few seconds, close it. Used by the distro smoke tests to
+    prove the GUI starts (offscreen, X11 or Wayland). Exit code 0 = the window was shown."""
+    from . import qtlibs
+    libs = qtlibs.preload_fallback_libs()
+    bundled = sorted(k for k, v in libs.items() if v == "bundled")
+    missing = sorted(k for k, v in libs.items() if v == "missing")
+    try:
+        from . import gui
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
+    except Exception as e:
+        say(f"GUI CHECK FAILED: Qt could not be loaded ({e})")
+        return 1
+    theme = gui.setup_qt_env()
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    dark = gui.apply_palette(app)
+    w = gui.Main()
+    w.show()
+    QTimer.singleShot(int(seconds * 1000), app.quit)
+    app.exec()
+    shown = w.isVisible() or w.windowHandle() is not None
+    if screenshot:
+        w.grab().save(screenshot)
+    w.timer.stop()
+    for wk in (w.worker, w.status_worker):
+        if wk and wk.isRunning():
+            wk.wait(15000)
+    say(f"GUI CHECK {'OK' if shown else 'FAILED'}: platform={app.platformName()}; style={app.style().name()}; "
+        f"theme={theme or 'none'}; colours={'dark' if dark else 'light'}"
+        f"; fallback libraries used: {', '.join(bundled) or ('none (system has them)' if libs else 'no fallback folder')}"
+        + (f"; not available: {', '.join(missing)}" if missing else ""))
+    return 0 if shown else 1
 
 
 def cmd_gui():
@@ -549,6 +948,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     p = argparse.ArgumentParser(prog=EXE, description=f"{APP_NAME}: malware scanner, Downloads watch, email "
                                 "attachment scan and firewall hardening. Run with no command to open the window.")
+    p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("scan", help="scan files or folders (default: Downloads)")
     s.add_argument("paths", nargs="*")
@@ -597,6 +997,26 @@ def main(argv=None):
     un.add_argument("--remove-app", action="store_true", help="also delete the installed AppImage file")
     un.add_argument("--keep-firewall", action="store_true", help="don't touch the firewall")
     un.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
+    sc = sub.add_parser("schedule", help="scheduled scan: status | off | daily | weekly | monthly | yearly | apply")
+    sc.add_argument("how", nargs="?", default="status", choices=["status", "apply"] + list(SCHEDULES))
+    sc.add_argument("--type", dest="scan_type", choices=["quick", "full"])
+    sc.add_argument("--time", dest="at", metavar="HH:MM")
+    sc.add_argument("--day", help="weekday for weekly scans (Mon ... Sun)")
+    sub.add_parser("scheduled-scan")
+    md = sub.add_parser("media", help="USB drive / disc scanning: status | on | off | usb on|off | disc on|off | "
+                                       "type quick|full | scan")
+    md.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "usb", "disc", "type", "scan"])
+    md.add_argument("value", nargs="?")
+    sub.add_parser("media-run")
+    up = sub.add_parser("updates", help="automatic signature updates: status | on | off")
+    up.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    lk = sub.add_parser("lock", help="master password: status | set | change | off | reset")
+    lk.add_argument("action", nargs="?", default="status", choices=["status", "set", "change", "off", "reset"])
+    gc = sub.add_parser("gui-check", help="start the window for a few seconds and report (for testing)")
+    gc.add_argument("--seconds", type=float, default=3.0)
+    gc.add_argument("--screenshot", metavar="FILE.png")
+    rb = sub.add_parser("report-bug", help="open the bug report form and print the details to paste into it")
+    rb.add_argument("--no-browser", action="store_true", help="only print, don't open the web page")
     sub.add_parser("version")
     a = p.parse_args(argv)
     c = a.cmd
@@ -619,6 +1039,22 @@ def main(argv=None):
             return cmd_watch(a.action)
         if c == "watch-run":
             return cmd_watch_run()
+        if c == "schedule":
+            return cmd_schedule(a.how, a.scan_type, a.at, a.day)
+        if c == "scheduled-scan":
+            return cmd_scheduled_scan()
+        if c == "media":
+            return cmd_media(a.action, a.value)
+        if c == "media-run":
+            return cmd_media_run()
+        if c == "updates":
+            return cmd_updates(a.action)
+        if c == "lock":
+            return cmd_lock(a.action)
+        if c == "gui-check":
+            return cmd_gui_check(a.seconds, a.screenshot)
+        if c == "report-bug":
+            return cmd_report_bug(a.no_browser)
         if c == "email":
             return cmd_email(a.full, a.client, a.no_update)
         if c == "quarantine":
