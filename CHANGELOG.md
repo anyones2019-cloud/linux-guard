@@ -1,5 +1,79 @@
 # Changelog
 
+## 1.0.7 - 2026-12-10
+
+**EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.0.7 HITS THE STREETS!**
+
+*This is the first release since 1.0.4. The detailed news of 1.0.5 and 1.0.6, which were never
+released on their own, is in the two editions below; the headlines:*
+- 1.0.5: scheduled scans (daily to yearly), automatic scans of USB drives, cards and discs, an
+  optional master password, a window that opens on minimal systems (bundled libxkbcommon-x11 and
+  libxcb-cursor), the armoured penguin knight icon, a "Report a bug" button.
+- 1.0.6: ufw support next to firewalld, no password windows just to look at the firewall status, the
+  penguin in the window and notifications, small windows that scroll, one announcement per disc,
+  a `linux-guard` command, trusted desktop shortcut on GNOME.
+
+**ONE LINE, ONE LINUX GUARD - THE INSTALLER ARRIVES!**
+No more hunting through the Releases page. Paste one line in a terminal:
+
+    curl -fsSL https://raw.githubusercontent.com/anyones2019-cloud/linux-guard/main/install.sh | sh
+
+The script fetches the newest `Linux-Guard-x86_64.AppImage` and the release's `SHA256SUMS`,
+checks the one against the other with `sha256sum -c` and, only if they agree, runs the AppImage's
+own `install` (menu entry, desktop shortcut, `linux-guard` command, timers). A wrong checksum
+means nothing is installed. No root needed, plain POSIX `sh`, curl or wget. On a system where
+FUSE is missing it tries again with `APPIMAGE_EXTRACT_AND_RUN=1`. `LG_BASE=/some/folder sh
+install.sh` installs from a local folder, for testing.
+
+**"NEW EDITION AVAILABLE!" - LINUX GUARD TELLS YOU WHEN THERE IS A NEWER ONE!**
+Once a day, and at most once per start, Linux Guard asks GitHub (the public `releases/latest` page,
+no account and no token) whether a newer release is out. If there is, the window shows a banner,
+"Linux Guard X.Y.Z is out", with **Update now**, **What's new** and **Later**; `linux-guard status`
+prints a line about it; and one desktop notification per new version tells you, no more. **Update
+now** (or `linux-guard self-update`) downloads the new AppImage and `SHA256SUMS` to a temporary
+folder, checks them with `sha256sum -c`, then runs the new AppImage's own `install`, exactly what the
+installer does. Settings and quarantine are kept, and a wrong checksum installs nothing. The master
+password is asked first. `linux-guard self-update --check` only looks. Offline, rate-limited or with
+no release, the check stays silent, and it runs in the background, so the window never waits for it
+(the AppImageHub test start is offline and unaffected). Switch it off with
+`linux-guard settings update-check off` or in Settings.
+
+**A KNIGHT IN THE TRAY - LINUX GUARD SITS BY THE CLOCK!**
+A tray icon with the penguin knight shows the state: a green dot for protected, blue for an update
+available, orange for signatures out of date, red for a threat in quarantine. Click it to open or
+raise the window. Right-click: Open Linux Guard, Quick scan, Update signatures, Downloads watch
+on/off (asks for the master password if one is set), Update available (when there is one) and Quit
+tray. Closing the window minimises it to the tray (a setting, on by default when a tray exists). An
+XDG autostart entry starts the tray at login (`linux-guard tray`); `install` adds it, `uninstall`
+removes it, and Settings or `linux-guard settings tray-autostart off` turn it off. It works where
+the desktop offers a tray: i3 (i3bar's tray, XEmbed), Sway and Hyprland (waybar's `tray` module,
+StatusNotifierItem), KDE, XFCE, MATE, Cinnamon, and GNOME with the AppIndicator extension. With no
+tray at all (plain GNOME, Fedora's default) Linux Guard skips it quietly and the window behaves as
+before.
+
+**UBUNTU 22.04 GETS ITS GUARD AT LAST!**
+The YARA module inside the AppImage had been built on a very new system and asked for glibc 2.38,
+so on Ubuntu 22.04 (glibc 2.35) and Linux Mint 21 the YARA rules could not load: "version
+`GLIBC_2.38' not found". It is now built on Ubuntu 22.04 itself (`tools/build-yara-u2204.sh`, in
+a container or with bubblewrap, no root), and nothing in the AppImage needs a glibc newer than 2.34.
+To keep it that way, `build-appimage.sh` now stops when any bundled file, or the AppImage runtime,
+needs a glibc newer than 2.35 (`tools/check-glibc.py`). Checked on Ubuntu 22.04 and 24.04,
+Debian 12 and 13, Fedora, Arch, openSUSE Tumbleweed and Linux Mint 22.
+
+**ALSO IN THIS EDITION**
+- New commands `self-update [--check]` and `tray`; new settings `update-check`, `tray-minimize`
+  and `tray-autostart`; `LG_NO_UPDATE_CHECK=1` and `LG_NO_TRAY=1` for scripts and tests.
+- `tools/check-glibc.py` (the glibc check on its own, for a folder, a file or an AppImage) and the
+  unit tests for `install.sh` and for the check.
+- `build-appimage.sh` accepts `LG_RUNTIME_FILE=...` (a downloaded `runtime-x86_64`) when
+  appimagetool cannot download the runtime itself.
+
+**GET YOUR COPY!**
+- New install: the one line above, or download `Linux-Guard-x86_64.AppImage`, then
+  `chmod +x Linux-Guard-x86_64.AppImage && ./Linux-Guard-x86_64.AppImage install`.
+- Upgrade: "Update" in Gear Lever, or run the one line or `install` again.
+- Check the download against `SHA256SUMS`.
+
 ## 1.0.6 - 2026-12-10
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.0.6 HITS THE STREETS!**

@@ -27,6 +27,7 @@ ACTIONS = {
     "uninstall": "uninstall Linux Guard",
     "restore": "restore a file from quarantine",
     "quarantine-delete-all": "delete everything in quarantine",
+    "self-update": "update Linux Guard to the newest version",
     "lock-off": "turn off the master password",
     "lock-change": "change the master password",
 }

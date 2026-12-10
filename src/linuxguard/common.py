@@ -24,6 +24,7 @@ QUAR_DIR = DATA / "quarantine"
 STATE_DIR = DATA / "state"
 LOG_FILE = DATA / "actions.jsonl"
 UNIT_DIR = _xdg("XDG_CONFIG_HOME", ".config") / "systemd" / "user"
+AUTOSTART_DIR = _xdg("XDG_CONFIG_HOME", ".config") / "autostart"
 
 DEFAULTS = {
     "auto_delete_days": 7,      # 0 = delete straight away, -1 = never
@@ -45,9 +46,13 @@ DEFAULTS = {
     "media_optical": True,        # scan CDs / DVDs when they are mounted
     "media_scan_type": "quick",   # quick (top folders, capped) | full (the whole drive)
     "offer_master_password": True,  # offer to set a master password when protection is first turned on
+    "update_check": True,         # about once a day, ask GitHub if a newer Linux Guard is out (never installs by itself)
+    "tray_minimize": True,        # closing the window keeps Linux Guard in the system tray (when there is a tray)
+    "tray_autostart": True,       # start the tray icon at login (XDG autostart entry, added by install)
 }                                # (scan_exclude only applies to the 'full' scan of your home folder)
 INT_KEYS = {"auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
-BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password")
+BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password",
+             "update_check", "tray_minimize", "tray_autostart")
 SCHEDULES = ("off", "daily", "weekly", "monthly", "yearly")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 LOG_MAX = 5 * 1024 * 1024

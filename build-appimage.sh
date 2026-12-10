@@ -206,11 +206,18 @@ mkdir -p "$A/usr/share/applications"
 cp "$A/$APP_ID.desktop" "$A/usr/share/applications/$APP_ID.desktop"
 du -sh "$A/usr/python" "$A/usr/clamav" "$A/usr/share/linux-guard" "$Q"
 
+echo "== 6b/7 glibc check (nothing may need a glibc newer than 2.35 = Ubuntu 22.04)"
+# A YARA module built on a newer system (vendor/) fails to load on Ubuntu 22.04: build it with tools/build-yara-u2204.sh.
+"$PY" "$W/tools/check-glibc.py" --max "${LG_MAX_GLIBC:-2.35}" "$A" || die "a bundled file needs a glibc newer than ${LG_MAX_GLIBC:-2.35}"
+
 echo "== 7/7 appimagetool"
 rm -f "$OUT" "$OUT.zsync"
 # appimagetool's own AppStream check also checks that the homepage URL exists, which fails until the
 # GitHub repo is public. We check the metadata ourselves with "appstreamcli validate --no-net".
 NOAS=--no-appstream
-( cd "$(dirname "$OUT")" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" $NOAS --comp zstd -u "$UPD_INFO" "$A" "$OUT" )
+# LG_RUNTIME_FILE: a downloaded runtime-x86_64 (type2-runtime), for when appimagetool cannot fetch it itself.
+RTF=(); [ -z "${LG_RUNTIME_FILE:-}" ] || RTF=(--runtime-file "$LG_RUNTIME_FILE")
+( cd "$(dirname "$OUT")" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "${RTF[@]+"${RTF[@]}"}" $NOAS --comp zstd -u "$UPD_INFO" "$A" "$OUT" )
+"$PY" "$W/tools/check-glibc.py" --max "${LG_MAX_GLIBC:-2.35}" "$OUT" || die "the AppImage runtime needs a glibc newer than ${LG_MAX_GLIBC:-2.35}"
 [ -f "$OUT.zsync" ] || echo "WARNING: no .zsync file was written (zsyncmake missing?)"
 chmod +x "$OUT"; ls -lh "$OUT"; sha256sum "$OUT"

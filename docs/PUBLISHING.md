@@ -25,7 +25,7 @@ Nothing here has been done yet. Do it in this order.
      `qtbase-everywhere-src-6.12.1.tar.xz`, `qtsvg-everywhere-src-6.12.1.tar.xz`,
      `qtwayland-everywhere-src-6.12.1.tar.xz`, `yara-4.5.4.tar.gz`, `yara-python-4.5.4.tar.gz`, `yara-python-4.5.4-sdist.tar.gz` (the PyPI source package, which contains libyara),
      `appimage-type2-runtime-fedfad5.tar.gz`, `libfuse-3.15.0.tar.xz`, `squashfuse-0.5.2.tar.gz`,
-     `openssl-3.5.10.tar.gz` (linked into the yara-python module; `build-yara-openssl3.sh` rebuilds it)
+     `openssl-3.5.10.tar.gz` (linked into the yara-python module; `tools/build-yara-u2204.sh` rebuilds it on Ubuntu 22.04, which keeps the glibc requirement at 2.35)
    Only one `.AppImage` file may be attached (AppImageHub picks it from the release).
    Do not attach the "full" build that has the ClamAV databases inside; keep that one private.
 6. Check the update path: put an older build next to Gear Lever, or run

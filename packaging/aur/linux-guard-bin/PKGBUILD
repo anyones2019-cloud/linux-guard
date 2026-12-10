@@ -1,0 +1,81 @@
+# Maintainer: David Watters <anyones2019-cloud>
+# Linux Guard - desktop virus scanner (ClamAV, YARA), Downloads watch and firewall helper.
+# The package installs the official AppImage as a file in /opt/linux-guard (not extracted), because
+# Linux Guard's "install", background services and in-app upgrade all work with the AppImage file.
+
+pkgname=linux-guard-bin
+pkgver=1.0.7
+pkgrel=1
+pkgdesc="Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)"
+arch=('x86_64')
+url="https://github.com/anyones2019-cloud/linux-guard"
+# The AppImage contains Linux Guard (GPL-2.0-only WITH OpenSSL-exception), ClamAV (GPL-2.0),
+# yara / yara-python (BSD-3-Clause), Python (PSF), Qt/PySide6 (LGPL-3.0 / GPL), the AppImage runtime (MIT).
+license=('LicenseRef-GPL-2.0-only-with-OpenSSL-exception' 'GPL-2.0-only' 'BSD-3-Clause' 'PSF-2.0' 'LGPL-3.0-only' 'MIT')
+depends=('fuse2'            # the type 2 AppImage runtime mounts the AppImage with libfuse.so.2
+         'hicolor-icon-theme' # the hicolor icon folder layout
+         'glibc'
+         'glib2'            # GLib (Qt / GIO)
+         'dbus'             # session bus, notifications
+         'fontconfig'
+         'libglvnd')        # libGL / libEGL for Qt
+optdepends=('ufw: firewall hardening on systems that use ufw (Ubuntu, Debian, Arch, CachyOS)'
+            'firewalld: firewall hardening on systems that use firewalld (Fedora, openSUSE)'
+            'libnotify: desktop notifications (notify-send)'
+            'polkit: password window (pkexec) for Harden / Undo firewall'
+            'libgtk-3: GTK 3 platform theme for Qt on GNOME-like desktops'
+            'xdg-desktop-portal: desktop portal (colour scheme, file dialogs)')
+# ClamAV, Python, Qt/PySide6 and YARA are inside the AppImage, so they are not dependencies.
+provides=('linux-guard')
+conflicts=('linux-guard')
+options=('!strip' '!debug')  # the AppImage is a runtime + compressed squashfs; stripping would break it
+source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/Linux-Guard-x86_64.AppImage"
+        "linux-guard.sh")
+noextract=("Linux-Guard-${pkgver}-x86_64.AppImage")
+sha256sums=('7d07903e7f0f37ee33f4164def27385ca60e64b875d1a0647b9a8497e50c8e79'
+            'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938')
+
+prepare() {
+  # Take the desktop file, the icons, the metainfo and the licences out of the AppImage itself,
+  # so they always match the release. --appimage-extract needs no FUSE.
+  cd "$srcdir"
+  rm -rf squashfs-root
+  APPIMAGE_EXTRACT_AND_RUN=1 "./Linux-Guard-${pkgver}-x86_64.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+  local appdir="$srcdir/squashfs-root"
+  local appid="io.github.anyones2019_cloud.LinuxGuard"
+
+  # the AppImage, kept as one file
+  install -Dm755 "$srcdir/Linux-Guard-${pkgver}-x86_64.AppImage" \
+    "$pkgdir/opt/linux-guard/Linux-Guard-x86_64.AppImage"
+
+  # /usr/bin/linux-guard runs it; APPIMAGE_EXTRACT_AND_RUN=1 from the user is passed on (no FUSE)
+  install -Dm755 "$srcdir/linux-guard.sh" "$pkgdir/usr/bin/linux-guard"
+
+  # menu entry: Exec points at the wrapper (the AppImage's own entry says Exec=AppRun gui)
+  install -dm755 "$pkgdir/usr/share/applications"
+  sed -e 's|^Exec=AppRun|Exec=/usr/bin/linux-guard|' \
+      -e '/^X-AppImage-Name=/d' \
+      "$appdir/${appid}.desktop" > "$pkgdir/usr/share/applications/${appid}.desktop"
+  chmod 644 "$pkgdir/usr/share/applications/${appid}.desktop"
+
+  # icons, every hicolor size
+  local d
+  for d in "$appdir"/usr/share/icons/hicolor/*/apps; do
+    [ -f "$d/${appid}.png" ] || continue
+    install -Dm644 "$d/${appid}.png" "$pkgdir/usr/share/icons/hicolor/$(basename "$(dirname "$d")")/apps/${appid}.png"
+  done
+
+  # AppStream metainfo
+  if [ -f "$appdir/usr/share/metainfo/${appid}.appdata.xml" ]; then
+    install -Dm644 "$appdir/usr/share/metainfo/${appid}.appdata.xml" \
+      "$pkgdir/usr/share/metainfo/${appid}.appdata.xml"
+  fi
+
+  # licences and notices of Linux Guard and everything bundled in the AppImage
+  install -dm755 "$pkgdir/usr/share/licenses/$pkgname"
+  cp -r "$appdir/usr/share/licenses/linux-guard/." "$pkgdir/usr/share/licenses/$pkgname/"
+  chmod -R u=rwX,go=rX "$pkgdir/usr/share/licenses/$pkgname"
+}

@@ -53,7 +53,16 @@ It only reads files while scanning. Clean files are never changed, moved or re-s
 ## Install
 
 You need an x86_64 Linux system that meets the Requirements below and, for the window, a
-desktop session. Download `Linux-Guard-x86_64.AppImage` from the Releases page.
+desktop session.
+
+**One line** (downloads the latest release, checks it against the release's `SHA256SUMS`, then
+runs `install`; no root needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/anyones2019-cloud/linux-guard/main/install.sh | sh
+```
+
+**Or by hand:** download `Linux-Guard-x86_64.AppImage` from the Releases page.
 
 ```bash
 chmod +x Linux-Guard-x86_64.AppImage
@@ -77,6 +86,34 @@ Downloads watch and the update timer; it leaves the file where Gear Lever put it
 
 KDE Discover does not manage AppImages on Fedora Atomic desktops or Bazzite, so use the
 terminal or Gear Lever for installing and updating.
+
+## Update notice
+
+Once a day (and at most once per start) Linux Guard asks the public GitHub `releases/latest` API,
+without an account or token, whether a newer version exists. If so the window shows a banner with
+**Update now**, **What's new** and **Later**, `linux-guard status` prints a line, and you get one
+notification per new version. **Update now** and `linux-guard self-update` download the new
+AppImage and `SHA256SUMS`, verify them with `sha256sum -c`, then run the new AppImage's `install`;
+settings and quarantine are kept. The master password is asked first.
+`linux-guard self-update --check` only reports. Offline or rate-limited, nothing is shown and
+nothing waits. Turn it off with `linux-guard settings update-check off` (or in Settings, or with
+`LG_NO_UPDATE_CHECK=1`). A copy managed by Gear Lever is updated there instead.
+
+## Tray icon
+
+Linux Guard puts the penguin knight in the system tray when the desktop has one: a coloured dot
+shows protected (green), update available (blue), signatures out of date (orange) or a threat in
+quarantine (red). Click to open or raise the window; right-click for Open Linux Guard, Quick scan,
+Update signatures, Downloads watch on/off, Update available and Quit tray. Closing the window
+minimises it to the tray (`settings tray-minimize off` to turn that off), and `install` adds an
+autostart entry (`linux-guard tray`) that `uninstall` removes (`settings tray-autostart off`).
+
+- **i3**: i3bar shows it through its XEmbed tray; keep a `tray_output` set on the bar
+  (e.g. `tray_output primary`).
+- **Sway and Hyprland**: waybar's `tray` module hosts it (it is in waybar's default `modules-right`).
+- **KDE, XFCE, MATE, Cinnamon**: their panels host it.
+- **GNOME** has no tray by default: install the "AppIndicator and KStatusNotifierItem Support"
+  extension (Ubuntu ships it enabled). Without any tray Linux Guard skips it quietly.
 
 ## Upgrade
 
@@ -166,10 +203,13 @@ quarantine list|restore ID|delete ID|purge|delete-all|clear-false
 firewall harden [--steam-lan]|status|undo|check
 checkup [--no-update]
 startup, test, status, log, gui, menu, version
-settings [key value]           e.g. settings update-interval 120, settings scan-update off
+settings [key value]           e.g. settings update-interval 120, settings scan-update off,
+                               settings update-check off, tray-minimize off, tray-autostart off
 schedule [off|daily|weekly|monthly|yearly] [--type quick|full] [--time HH:MM] [--day Mon]
 media on|off|status|scan, media usb on|off, media disc on|off, media type quick|full
 updates on|off|status          the 6-hourly signature update timer
+self-update [--check]          download, verify and install the newest release
+tray                           run only the tray icon (what the autostart entry starts)
 lock set|change|off|status|reset   master password (reset needs the administrator password)
 report-bug [--no-browser]      open the bug report form and print the details to paste
 install, install-desktop, uninstall [--purge] [--remove-app] [--keep-firewall] [--yes]
@@ -287,6 +327,14 @@ the GPL components is attached to every release.
 - `./build-appimage.sh` builds the AppImage. `BUNDLE_DB=0` builds without signatures (this is
   what is published). `LG_GH_OWNER=yourname` sets the GitHub account used in the update
   information. It needs `appimagetool` and, for the `.zsync` file, `zsyncmake`.
+  The build stops if any file inside needs a glibc newer than 2.35 (Ubuntu 22.04):
+  `tools/check-glibc.py [--max 2.35] FOLDER|FILE|AppImage` does that check on its own.
+- The YARA module (`vendor/`, OpenSSL 3.5.10 linked in) must be built on Ubuntu 22.04, not on
+  the machine you happen to use: a module built on a newer system needs a newer glibc and does not
+  load on Ubuntu 22.04. `tools/build-yara-u2204.sh` does it for you (podman, docker, or bubblewrap
+  without root, in an Ubuntu 22.04 root filesystem) and runs `build-yara-openssl3.sh` inside.
+- `install.sh` is the one-line installer (see Install). `LG_BASE=/some/folder sh install.sh`
+  installs from a local folder that holds `Linux-Guard-x86_64.AppImage` and `SHA256SUMS`.
 - `tests/run-tests.sh` runs the tests against the real ClamAV engine. The only "malware" used
   is the EICAR test string, and it is built when the tests run, never stored in the repository.
 - `./dev-run.sh <command>` runs from source with a throw-away HOME.

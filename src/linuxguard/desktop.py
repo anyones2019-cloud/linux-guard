@@ -6,7 +6,7 @@ import os, shutil, stat
 from pathlib import Path
 
 from .common import (HOME, DATA, CONF_DIR, ensure_dirs, log_action, run, appimage_path, load_config, read_state,
-                     write_state, _xdg, APP_ID as _APP_ID)
+                     write_state, _xdg, APP_ID as _APP_ID, AUTOSTART_DIR)
 from . import engine, watch, firewall
 
 APPS_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "applications"
@@ -21,6 +21,7 @@ OLD_ICON_NAMES = ("linux-guard",)
 DESKTOP_FILE = APPS_DIR / DESKTOP_NAME
 BIN_DIR = HOME / ".local/bin"
 LAUNCHER = BIN_DIR / "linux-guard"
+AUTOSTART_FILE = AUTOSTART_DIR / (APP_ID + ".tray.desktop")      # the tray icon at login
 LAUNCHER_MARK = "# Linux Guard launcher (written by 'linux-guard install')"
 
 
@@ -77,6 +78,55 @@ def install_desktop(exe=None, desktop_icon=True):
     _refresh_menus()
     log_action("menu-entry", detail=", ".join(done))
     return done
+
+
+def tray_autostart_entry(exe):
+    return f"""[Desktop Entry]
+Type=Application
+Name=Linux Guard (tray icon)
+Comment=Shows the Linux Guard icon in the system tray; skipped quietly when the desktop has no tray
+Exec="{exe}" tray
+Icon={ICON_NAME}
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5
+StartupNotify=false
+"""
+
+
+def tray_autostart_on(exe=None):
+    """Write the autostart entry that starts the tray icon at login. Returns the file or None."""
+    exe = exe or watch.exe_for_units()
+    if not exe:
+        return None
+    try:
+        AUTOSTART_FILE.parent.mkdir(parents=True, exist_ok=True)
+        text = tray_autostart_entry(exe)
+        if not AUTOSTART_FILE.exists() or AUTOSTART_FILE.read_text() != text:
+            AUTOSTART_FILE.write_text(text)
+        return AUTOSTART_FILE
+    except OSError:
+        return None
+
+
+def tray_autostart_off():
+    try:
+        if AUTOSTART_FILE.exists():
+            AUTOSTART_FILE.unlink()
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def tray_autostart_apply(cfg=None):
+    """Make the autostart entry match the setting (tray_autostart)."""
+    cfg = cfg or load_config()
+    if cfg.get("tray_autostart", True):
+        return tray_autostart_on()
+    tray_autostart_off()
+    return None
 
 
 def trust_desktop_file(path):
@@ -354,6 +404,9 @@ def install(out=print):
         out(f"Command 'linux-guard' added ({lp}); app launchers such as rofi, wofi and dmenu find it too." +
             ("" if str(BIN_DIR) in os.environ.get("PATH", "").split(":") else
              f" ({BIN_DIR} is not in your PATH yet; it usually is after you log in again.)"))
+    cfg0 = load_config()
+    if cfg0.get("tray_autostart", True) and tray_autostart_on(dst):
+        out("Tray icon at login: ON (it is skipped quietly on a desktop without a system tray).")
     was_watching = watch.unit_state(watch.WATCH_UNIT)[1] == "enabled"
     ok, msg = watch.timer_on()
     out("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
@@ -413,6 +466,13 @@ def reconcile():
             if install_launcher(cur):
                 log_action("launcher", detail=str(LAUNCHER))
         _enable_media_after_upgrade()
+        if AUTOSTART_FILE.exists() and (str(cur) == str(watch.INSTALL_PATH) or watch.is_gearlever_managed(cur)):
+            tray_autostart_on(cur)            # still points at the file we run from
+        elif not AUTOSTART_FILE.exists() and not read_state("tray_autostart.json") and (
+                str(cur) == str(watch.INSTALL_PATH) or watch.is_gearlever_managed(cur)):
+            write_state("tray_autostart.json", {"done": True})      # once, after an update to 1.0.7
+            if load_config().get("tray_autostart", True):
+                tray_autostart_on(cur)
         old = watch.unit_exe()
         if old and not os.path.exists(old) and str(old) != str(cur) and (
                 gl or watch.is_gearlever_managed(cur) or str(cur) == str(watch.INSTALL_PATH)):
@@ -465,6 +525,7 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
             p.unlink()
     watch.systemctl("daemon-reload")
     gone = remove_own_menu_entries()
+    tray_autostart_off()
     remove_launcher()
     for d in _icon_dirs():
         for n in (ICON_NAME,) + OLD_ICON_NAMES:

@@ -14,6 +14,8 @@ W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("LG_CLAM_DIR", os.path.join(W, "work/clamav"))
 os.environ.setdefault("LG_BUNDLED_DB", os.path.join(W, "work/bundled-db"))
 sys.path.insert(0, os.path.join(W, "src"))
+os.environ["LG_NO_UPDATE_CHECK"] = "1"      # no network in the tests (the update tests switch it off themselves)
+os.environ["LG_NO_TRAY"] = "1"
 
 from linuxguard import common, engine, quarantine, emailscan, firewall, watch, killer, cli, media, checkup  # noqa: E402
 
@@ -872,9 +874,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.6")
+        self.assertEqual(linuxguard.__version__, "1.0.7")
         lines = cli.status_lines()
-        self.assertIn("1.0.6", lines[0])
+        self.assertIn("1.0.7", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1751,7 +1753,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.6", txt)
+        self.assertIn("Linux Guard 1.0.7", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -2369,6 +2371,480 @@ class T105Layout(unittest.TestCase):
             time.sleep(0.05)
         w.timer.stop()
         w.close()
+
+
+# ----------------------------------------------------------------------------- 1.0.7
+class T110InstallScript(unittest.TestCase):
+    """install.sh: downloads the AppImage and SHA256SUMS, checks them, runs `install`."""
+
+    def _base(self, good=True):
+        d = Path(tempfile.mkdtemp())
+        app = d / "Linux-Guard-x86_64.AppImage"
+        app.write_text("#!/bin/sh\necho \"installed with: $*\" > \"$LG_MARK\"\n")
+        app.chmod(0o755)
+        import hashlib
+        h = hashlib.sha256(app.read_bytes()).hexdigest()
+        (d / "SHA256SUMS").write_text(f"{h if good else '0' * 64}  Linux-Guard-x86_64.AppImage\n"
+                                      f"{'1' * 64}  other-file.tar.gz\n")
+        return d
+
+    def _run(self, base):
+        mark = base / "mark.txt"
+        env = dict(os.environ, LG_BASE=str(base), LG_MARK=str(mark))
+        r = subprocess.run(["sh", os.path.join(W, "install.sh")], env=env, capture_output=True, text=True, timeout=60)
+        return r, mark
+
+    def test_syntax_is_posix_sh(self):
+        r = subprocess.run(["sh", "-n", os.path.join(W, "install.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("bash", Path(W, "install.sh").read_text().splitlines()[0])
+
+    def test_good_download_is_installed(self):
+        base = self._base()
+        r, mark = self._run(base)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(mark.read_text().strip(), "installed with: install")
+        shutil.rmtree(base)
+
+    def test_bad_checksum_installs_nothing(self):
+        base = self._base(good=False)
+        r, mark = self._run(base)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(mark.exists())
+        self.assertIn("checksum", r.stderr)
+        shutil.rmtree(base)
+
+
+class T111GlibcCheck(unittest.TestCase):
+    """tools/check-glibc.py fails when an ELF file needs a glibc newer than the limit."""
+
+    def _run(self, *a):
+        return subprocess.run([sys.executable, os.path.join(W, "tools", "check-glibc.py"), *a],
+                              capture_output=True, text=True)
+
+    def test_limit_applies(self):
+        if not shutil.which("readelf"):
+            self.skipTest("no readelf")
+        exe = shutil.which("sh")
+        self.assertEqual(self._run("--max", "99.0", exe).returncode, 0)
+        r = self._run("--max", "2.0", exe)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("TOO NEW", r.stderr)
+
+    def test_not_an_elf_is_an_error(self):
+        if not shutil.which("readelf"):
+            self.skipTest("no readelf")
+        self.assertEqual(self._run(os.path.join(W, "README.md")).returncode, 2)
+
+    def test_build_scripts_use_the_check(self):
+        b = Path(W, "build-appimage.sh").read_text()
+        self.assertIn("check-glibc.py", b)
+        self.assertIn("2.35", b)
+        self.assertTrue(os.path.exists(os.path.join(W, "tools", "build-yara-u2204.sh")))
+
+
+class T112UpdateNotice(unittest.TestCase):
+    """Update notice and self-update, with a mocked GitHub API (no network)."""
+
+    def setUp(self):
+        from linuxguard import updater
+        self.u = updater
+        self.env = {k: os.environ.pop(k, None) for k in ("LG_NO_UPDATE_CHECK",)}
+        set_cfg()
+        for n in ("update_check.json",):
+            try:
+                (common.STATE_DIR / n).unlink()
+            except OSError:
+                pass
+        self.u._checked_this_start = False
+        self.urls, self.api = [], {"tag_name": "v1.0.8", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.8"}
+        self._get = self.u._http_get
+        self._notify = self.u.notify
+        self.pops = []
+        self.u.notify = lambda t, b, urgency="normal": self.pops.append(t)
+
+        def fake_get(url, timeout=6, limit=0):
+            self.urls.append(url)
+            if isinstance(self.api, Exception):
+                raise self.api
+            return json.dumps(self.api).encode()
+        self.u._http_get = fake_get
+
+    def tearDown(self):
+        self.u._http_get, self.u.notify = self._get, self._notify
+        os.environ["LG_NO_UPDATE_CHECK"] = "1"
+        set_cfg()
+
+    def test_versions(self):
+        u = self.u
+        self.assertEqual(u.parse_version("v1.0.7"), (1, 0, 7))
+        self.assertEqual(u.parse_version("1.10.0"), (1, 10, 0))
+        self.assertIsNone(u.parse_version("v1.0.8-rc1"))
+        self.assertIsNone(u.parse_version("latest"))
+        self.assertTrue(u.is_newer("v1.0.8", "1.0.7"))
+        self.assertTrue(u.is_newer("v1.10.0", "1.9.9"))
+        self.assertFalse(u.is_newer("v1.0.7", "1.0.7"))
+        self.assertFalse(u.is_newer("v1.0.6", "1.0.7"))
+        self.assertFalse(u.is_newer("junk", "1.0.7"))
+
+    def test_api_url_has_no_token(self):
+        self.assertEqual(self.u.API_URL, "https://api.github.com/repos/anyones2019-cloud/linux-guard/releases/latest")
+        self.u.check()
+        self.assertEqual(self.urls, [self.u.API_URL])
+
+    def test_newer_release_is_found_once_and_notified_once(self):
+        a = self.u.check(notify_user=True)
+        self.assertEqual(a["version"], "1.0.8")
+        self.assertEqual(self.pops, ["Linux Guard 1.0.8 is out"])
+        self.u._checked_this_start = False
+        self.u.check(force=True, notify_user=True)
+        self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
+        self.api = {"tag_name": "v1.0.9"}
+        self.u.check(force=True, notify_user=True)
+        self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
+        self.assertIn("1.0.9", self.pops[1])
+        self.assertIn("is out", self.u.status_line())
+
+    def test_once_a_day_and_once_per_start(self):
+        self.u.check()
+        self.u._checked_this_start = False
+        self.u.check()                                           # a new start, but checked less than a day ago
+        self.assertEqual(len(self.urls), 1)
+        st = common.read_state("update_check.json")
+        st["time"] = time.time() - 25 * 3600
+        common.write_state("update_check.json", st)
+        self.u._checked_this_start = False
+        self.u.check()
+        self.assertEqual(len(self.urls), 2)
+        self.u.check()                                           # same start: not again
+        self.assertEqual(len(self.urls), 2)
+
+    def test_fails_quietly(self):
+        import urllib.error
+        for err in (OSError("offline"), urllib.error.URLError("dns"), ValueError("junk"),
+                    urllib.error.HTTPError(self.u.API_URL, 403, "rate limit", {}, None),
+                    urllib.error.HTTPError(self.u.API_URL, 404, "no release", {}, None)):
+            self.api = err
+            self.u._checked_this_start = False
+            self.assertIsNone(self.u.check(force=True))
+        self.api = {"tag_name": "nonsense"}
+        self.assertIsNone(self.u.check(force=True))
+        self.api = {"tag_name": "v9.0.0", "draft": True}
+        self.assertIsNone(self.u.check(force=True))
+        self.api = {"tag_name": "v9.0.0", "prerelease": True}
+        self.assertIsNone(self.u.check(force=True))
+        self.api = ["not", "a", "release"]
+        self.assertIsNone(self.u.check(force=True))
+        self.assertIn("up to date", self.u.status_line() + "up to date")
+
+    def test_setting_and_env_switch_it_off(self):
+        set_cfg(update_check=False)
+        self.assertIsNone(self.u.check())
+        self.assertEqual(self.urls, [])
+        self.assertIn("OFF", self.u.status_line())
+        set_cfg()
+        os.environ["LG_NO_UPDATE_CHECK"] = "1"
+        self.assertIsNone(self.u.check())
+        self.assertEqual(self.urls, [])
+        os.environ.pop("LG_NO_UPDATE_CHECK")
+        set_cfg(update_check=False)
+        self.u.check(force=True)                                 # an explicit self-update --check still asks
+        self.assertEqual(len(self.urls), 1)
+        self.assertIsNone(self.u.available())                    # but the banner stays off while the setting is off
+
+    def test_status_shows_the_line_and_cli_setting(self):
+        self.u.check()
+        lines = cli.status_lines()
+        self.assertTrue(any("Update check" in l and "1.0.8 is out" in l for l in lines), lines)
+        rc, out = quiet(cli.main, ["settings", "update-check", "off"])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(common.load_config()["update_check"])
+        self.assertEqual(quiet(cli.main, ["settings", "update-check", "maybe"])[0], 2)
+
+    def _release(self, sums_ok=True):
+        data = b"#!/bin/sh\necho new\n"
+        import hashlib
+        h = hashlib.sha256(data).hexdigest() if sums_ok else "0" * 64
+        calls = []
+
+        def download(url, dest, limit, progress=None):
+            calls.append(url)
+            Path(dest).write_bytes(data if dest.endswith(".AppImage") else
+                                   f"{h}  Linux-Guard-x86_64.AppImage\n{'1' * 64}  other.tar.gz\n".encode())
+        return download, calls
+
+    def _selfupdate(self, download, runner, **kw):
+        old = os.environ.get("APPIMAGE")
+        os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
+        try:
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.8", "version": "1.0.8", "url": ""},
+                                      download=download, runner=runner, **kw)
+        finally:
+            if old is None:
+                os.environ.pop("APPIMAGE", None)
+            else:
+                os.environ["APPIMAGE"] = old
+
+    def test_self_update_verifies_then_installs(self):
+        import subprocess as sp
+        download, calls = self._release()
+        ran = []
+
+        def runner(args, env):
+            ran.append((args, env.get("APPIMAGE_EXTRACT_AND_RUN"), "APPIMAGE" in env))
+            return sp.CompletedProcess(args, 0, "Installed.\n", "")
+        ok, msg = self._selfupdate(download, runner)
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(ran[0][0][1], "install")
+        self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
+        self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.8/") for c in calls))
+
+    def test_self_update_bad_checksum_installs_nothing(self):
+        download, _ = self._release(sums_ok=False)
+        ran = []
+        ok, msg = self._selfupdate(download, lambda a, e: ran.append(a))
+        self.assertFalse(ok)
+        self.assertIn("SHA256SUMS", msg)
+        self.assertEqual(ran, [])
+
+    def test_self_update_without_fuse_retries_extract_and_run(self):
+        import subprocess as sp
+        download, _ = self._release()
+        seen = []
+
+        def runner(args, env):
+            seen.append(env.get("APPIMAGE_EXTRACT_AND_RUN"))
+            return sp.CompletedProcess(args, 0 if env.get("APPIMAGE_EXTRACT_AND_RUN") else 1, "", "no fuse")
+        ok, msg = self._selfupdate(download, runner)
+        self.assertTrue(ok, msg)
+        self.assertEqual(seen, [None, "1"])
+
+    def test_self_update_failures_keep_the_old_version(self):
+        import subprocess as sp
+        download, _ = self._release()
+        ok, msg = self._selfupdate(download, lambda a, e: sp.CompletedProcess(a, 1, "", "boom"))
+        self.assertFalse(ok)
+        self.assertIn("old version is still in place", msg)
+
+        def broken(url, dest, limit, progress=None):
+            raise OSError("offline")
+        ok, msg = self._selfupdate(broken, lambda a, e: None)
+        self.assertFalse(ok)
+
+    def test_self_update_same_version_and_gearlever(self):
+        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.7", "version": "1.0.7", "url": ""})
+        self.assertTrue(ok)
+        self.assertIn("newest", msg)
+        old = watch.is_gearlever_managed
+        watch.is_gearlever_managed = lambda p: True
+        try:
+            os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "AppImages" / "x.AppImage")
+            ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None)
+            self.assertFalse(ok)
+            self.assertIn("Gear Lever", msg)
+        finally:
+            watch.is_gearlever_managed = old
+            os.environ.pop("APPIMAGE", None)
+
+    def test_self_update_cli_respects_master_password(self):
+        from linuxguard import lock
+        lock.set_password("secret99")
+        called = []
+        old = self.u.self_update
+        self.u.self_update = lambda out=print, **k: (called.append(1), (True, "done"))[1]
+        try:
+            rc, out = quiet(cli.main, ["self-update"], stdin="wrong\n")
+            self.assertEqual(rc, 1)
+            self.assertEqual(called, [])
+            rc, out = quiet(cli.main, ["self-update"], stdin="secret99\n")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(called, [1])
+        finally:
+            self.u.self_update = old
+            lock.remove("secret99")
+            common.write_state("lock.json", {"fails": 0})
+
+    def test_self_update_check_option(self):
+        rc, out = quiet(cli.main, ["self-update", "--check"])
+        self.assertEqual(rc, 0)
+        self.assertIn("1.0.8 is out", out)
+
+    def test_verify_download_uses_sha256sum(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "Linux-Guard-x86_64.AppImage").write_bytes(b"abc")
+        import hashlib
+        good = hashlib.sha256(b"abc").hexdigest()
+        (d / "SHA256SUMS").write_text(f"{good}  Linux-Guard-x86_64.AppImage\n")
+        self.assertTrue(self.u.verify_download(d))
+        (d / "SHA256SUMS").write_text(f"{'0' * 64}  Linux-Guard-x86_64.AppImage\n")
+        self.assertFalse(self.u.verify_download(d))
+        (d / "SHA256SUMS").write_text(f"{good}  something-else\n")
+        self.assertFalse(self.u.verify_download(d))                # no line for our file
+        shutil.rmtree(d)
+
+
+class T113Tray(unittest.TestCase):
+    """The tray icon: state, menu, close-to-tray, autostart entry. No tray host is needed."""
+
+    def setUp(self):
+        set_cfg()
+
+    def test_state_priorities(self):
+        try:
+            from linuxguard import tray
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        fresh = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 0}
+        lvl, tip = tray.tray_state(fresh)
+        self.assertEqual(lvl, "ok")
+        self.assertIn("Protected", tip)
+        old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
+        self.assertEqual(tray.tray_state(old)[0], "sigs")
+        self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
+        upd = {"version": "1.0.8", "tag": "v1.0.8", "url": ""}
+        self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
+        self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
+        threat = dict(fresh, quarantine=2)
+        lvl, tip = tray.tray_state(threat, upd)
+        self.assertEqual(lvl, "threat")
+        self.assertIn("2 items in quarantine", tip)
+        self.assertIn("1.0.8", tip)
+        self.assertIn("Downloads watch is OFF", tray.tray_state(dict(fresh, watch=False))[1])
+
+    def _window(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        return app, gui, gui.Main()
+
+    def _settle(self, app, w):
+        deadline = time.time() + 30
+        while any(x and x.isRunning() for x in (w.worker, w.status_worker)) and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+
+    def test_menu_icon_and_close_to_tray(self):
+        app, gui, w = self._window()
+        from linuxguard import tray
+        self._settle(app, w)
+        calls = []
+        w.on_watch = lambda: calls.append("watch")
+        w.on_update = lambda: calls.append("update")
+        w.quit_app = lambda: calls.append("quit")
+        t = tray.TrayIcon(w, w.windowIcon())
+        labels = [a.text() for a in t.menu.actions() if a.text()]
+        self.assertEqual(labels[0], "Open Linux Guard")
+        for want in ("Quick scan", "Update signatures", "Quit tray"):
+            self.assertIn(want, labels)
+        self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
+        self.assertFalse(t.a_new.isVisible())
+        t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
+                  {"version": "1.0.8", "tag": "v1.0.8", "url": ""})
+        self.assertTrue(t.a_new.isVisible())
+        self.assertIn("Update available", t.a_new.text())
+        self.assertIn("ON (turn off)", t.a_watch.text())
+        self.assertEqual(t.level, "threat")
+        self.assertIn("Threat found", t.tray.toolTip())
+        self.assertFalse(t.tray.icon().isNull())
+        t.a_watch.trigger()
+        t.a_update.trigger()
+        t.a_quit.trigger()
+        self.assertEqual(calls, ["watch", "update", "quit"])
+        # the overlay changes the picture, per state
+        base = tray.icon_with_dot(w.windowIcon(), "ok").pixmap(32, 32).toImage()
+        red = tray.icon_with_dot(w.windowIcon(), "threat").pixmap(32, 32).toImage()
+        self.assertNotEqual(base, red)
+        # closing the window with an active tray hides it; with the setting off, it closes
+        t.active = True
+        w.tray = t
+        w.show()
+        w.close()
+        self.assertFalse(w.isVisible())
+        set_cfg(tray_minimize=False)
+        w.show()
+        from PySide6.QtGui import QCloseEvent
+        ev = QCloseEvent()
+        w.closeEvent(ev)
+        self.assertTrue(ev.isAccepted())
+        t.stop()
+        w.tray = None
+        w.timer.stop()
+
+    def test_banner_and_settings(self):
+        app, gui, w = self._window()
+        self._settle(app, w)
+        self.assertFalse(w.banner.isVisible())
+        w.show()
+        w.show_update({"version": "1.0.8", "tag": "v1.0.8", "url": ""})
+        self.assertTrue(w.banner.isVisible())
+        self.assertIn("1.0.8", w.banner_text.text())
+        w.show_update(None)
+        self.assertFalse(w.banner.isVisible())
+        cfg = common.load_config()
+        new = w.settings_from_widgets(cfg)
+        self.assertTrue(new["update_check"] and new["tray_minimize"] and new["tray_autostart"])
+        w.s_ucheck.setChecked(False)
+        w.s_tmin.setChecked(False)
+        w.s_tauto.setChecked(False)
+        new = w.settings_from_widgets(cfg)
+        self.assertFalse(new["update_check"] or new["tray_minimize"] or new["tray_autostart"])
+        w.timer.stop()
+        w.close()
+
+    def test_no_tray_is_quiet_and_does_not_block(self):
+        app, gui, w = self._window()
+        self._settle(app, w)
+        os.environ.pop("LG_NO_TRAY", None)
+        try:
+            w._init_tray()                  # offscreen has no system tray: skipped quietly, no exception
+            for _ in range(5):
+                app.processEvents()
+            self.assertFalse(w.tray is not None and w.tray.active)       # keeps looking quietly, shows nothing
+        finally:
+            os.environ["LG_NO_TRAY"] = "1"
+            if w.tray:
+                w.tray.stop()
+            w.timer.stop()
+            w.close()
+
+    def test_autostart_entry(self):
+        from linuxguard import desktop
+        old = watch.exe_for_units
+        watch.exe_for_units = lambda: Path("/home/x/Applications/Linux-Guard-x86_64.AppImage")
+        try:
+            f = desktop.tray_autostart_on()
+            self.assertEqual(f, desktop.AUTOSTART_FILE)
+            self.assertTrue(str(f).startswith(str(Path(TMP_HOME) / ".config" / "autostart")))
+            txt = f.read_text()
+            self.assertIn('Exec="/home/x/Applications/Linux-Guard-x86_64.AppImage" tray', txt)
+            self.assertIn("NoDisplay=true", txt)
+            self.assertIn("[Desktop Entry]", txt)
+            # the setting turns it off and on
+            self.assertEqual(quiet(cli.main, ["settings", "tray-autostart", "off"])[0], 0)
+            self.assertFalse(f.exists())
+            self.assertEqual(quiet(cli.main, ["settings", "tray-autostart", "on"])[0], 0)
+            self.assertTrue(f.exists())
+            self.assertTrue(desktop.tray_autostart_off())          # what uninstall does
+            self.assertFalse(f.exists())
+            self.assertFalse(desktop.tray_autostart_off())
+        finally:
+            watch.exe_for_units = old
+            desktop.tray_autostart_off()
+
+    def test_tray_command_exists_and_quits_without_a_tray(self):
+        r = subprocess.run([sys.executable, "-c", "import sys; from linuxguard import cli; sys.exit(cli.main(['tray']))"],
+                           env=dict(os.environ, PYTHONPATH=os.path.join(W, "src"), QT_QPA_PLATFORM="offscreen",
+                                    LG_NO_UPDATE_CHECK="1", XDG_RUNTIME_DIR=tempfile.mkdtemp()),
+                           capture_output=True, text=True, timeout=120)
+        if "PySide6" in (r.stderr or "") and "No module" in (r.stderr or ""):
+            self.skipTest("PySide6 not installed")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

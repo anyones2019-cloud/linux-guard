@@ -8,7 +8,7 @@ from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, delete_label, DELETE_CHOICES, read_log, read_state,
                      downloads_dir, watch_dirs, log_action, notify, write_state, valid_time, DATA, HOME, SCHEDULES,
                      WEEKDAYS)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media
+from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media, updater
 
 EXE = "Linux-Guard-x86_64.AppImage"
 LAST_TEST_DETS = []
@@ -184,6 +184,7 @@ def cmd_update(quiet=False, auto=False):
         if not quiet or status == "failed":
             say(msg)
         quarantine.purge_due()
+        updater.check(notify_user=True)    # once a day at most; one pop-up per new version; quiet when offline
         return 0                   # a missed refresh is not an error for the timer
     ok, msgs = engine.update_all(out=(lambda *a: None) if quiet else say)
     quarantine.purge_due()
@@ -420,6 +421,7 @@ def status_lines():
     L.append("  USB / disc scan  : " + ((("ON" if watch.media_is_on() else "OFF (service not running)") +
                                          f" - {' and '.join(kinds)}, {cfg.get('media_scan_type')} scan") if kinds else "OFF"))
     L.append("  Master password  : " + ("set" if lock.is_set() else "not set"))
+    L.append("  " + updater.status_line())
     st = firewall.status()
     L.append("  Firewall         : " + firewall.summary(st))
     items = quarantine.list_items()
@@ -434,6 +436,7 @@ def status_lines():
 
 def cmd_status():
     ensure_dirs()
+    updater.check()                    # once a day at most; quiet when offline
     for ln in status_lines():
         say(ln)
     return 0
@@ -446,6 +449,7 @@ def cmd_settings(args):
             say(f"  {k} = {v}")
         say("Change with e.g.: settings auto-delete 7 | settings yara quarantine | settings email thunderbird")
         say("             settings scan-update on|off | settings update-interval 60 (minutes)")
+        say("             settings update-check on|off | settings tray-minimize on|off | settings tray-autostart on|off")
         return 0
     key, val = args[0], (args[1] if len(args) > 1 else "")
     if not unlock("settings"):
@@ -468,6 +472,11 @@ def cmd_settings(args):
             say("scan-update must be on or off")
             return 2
         cfg["update_before_scan"] = val == "on"
+    elif key in ("update-check", "tray-minimize", "tray-autostart"):
+        if val not in ("on", "off"):
+            say(f"{key} must be on or off")
+            return 2
+        cfg[key.replace("-", "_")] = val == "on"
     elif key == "yara":
         if val == "off":
             cfg["use_yara"] = False
@@ -489,6 +498,8 @@ def cmd_settings(args):
         say("unknown setting")
         return 2
     save_config(cfg)
+    if key == "tray-autostart":
+        desktop.tray_autostart_apply(cfg)
     log_action("settings", detail=f"{key} = {val}")
     say(f"Saved: {key} = {val}")
     return 0
@@ -942,6 +953,30 @@ def cmd_gui_check(seconds=3.0, screenshot=None, size=None):
     return 0 if shown else 1
 
 
+def cmd_self_update(check_only=False):
+    """Check for a newer release and install it (download, sha256sum check, `install`)."""
+    ensure_dirs()
+    if check_only:
+        a = updater.check(force=True)
+        say(f"Linux Guard {a['version']} is out (you have {__version__}). Run: linux-guard self-update" if a else
+            f"{APP_NAME} {__version__} is the newest version (or GitHub could not be reached).")
+        return 0
+    if not unlock("self-update"):
+        return 1
+    ok, msg = updater.self_update(out=say)
+    say(msg)
+    return 0 if ok else 1
+
+
+def cmd_tray():
+    """Tray icon only (no window until you ask for it). Exits quietly when the desktop has no tray."""
+    try:
+        from . import gui
+    except Exception:
+        return 0
+    return gui.main(tray_only=True)
+
+
 def cmd_gui():
     try:
         from . import gui
@@ -994,6 +1029,9 @@ def main(argv=None):
     lg = sub.add_parser("log", help="show recent actions")
     lg.add_argument("n", nargs="?", type=int, default=30)
     sub.add_parser("gui", help="open the window")
+    su = sub.add_parser("self-update", help="install the newest Linux Guard release (checked with SHA256SUMS)")
+    su.add_argument("--check", action="store_true", help="only say whether a newer version is out")
+    sub.add_parser("tray", help="start the system tray icon (used at login; quiet if there is no tray)")
     sub.add_parser("menu", help="text menu")
     sub.add_parser("install", help="copy to ~/Applications, add menu entry, turn on auto-updates")
     d = sub.add_parser("install-desktop", help="add the app-menu entry and desktop icon only")
@@ -1083,6 +1121,10 @@ def main(argv=None):
             return cmd_log(a.n)
         if c == "gui":
             return cmd_gui()
+        if c == "self-update":
+            return cmd_self_update(a.check)
+        if c == "tray":
+            return cmd_tray()
         if c == "menu":
             return menu()
         if c == "install":

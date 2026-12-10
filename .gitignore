@@ -6,6 +6,8 @@
 /tools/*
 !/tools/distro-smoke.sh
 !/tools/distro-smoke-inner.sh
+!/tools/check-glibc.py
+!/tools/build-yara-u2204.sh
 /vendor/
 /release-src/*.tar.*
 /release-src/*.tgz

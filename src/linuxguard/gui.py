@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Linux Guard desktop window (Qt 6 / PySide6; native on Wayland, falls back to X11)."""
-import contextlib, io, os, sys, time, traceback
+import contextlib, io, os, sys, threading, time, traceback
 from pathlib import Path
 
 from . import qtlibs
 qtlibs.preload_fallback_libs()        # before Qt: small X11 helper libraries a minimal system may lack
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize, QTime
-from PySide6.QtGui import QIcon, QPalette, QColor, QFont, QGuiApplication
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize, QTime, QUrl
+from PySide6.QtGui import QIcon, QPalette, QColor, QFont, QGuiApplication, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QPushButton, QFrame, QTabWidget, QTableWidget, QTableWidgetItem,
                                QHeaderView, QProgressBar, QPlainTextEdit, QFileDialog, QMessageBox, QComboBox,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state,
                      downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media
+from . import engine, quarantine, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater
 
 GREEN, ORANGE, RED, GREY = "#2e9d4f", "#d9822b", "#d64545", "#7a7a7a"
 
@@ -203,8 +203,15 @@ def add_row(t, values, color=None):
 
 
 class Main(QMainWindow):
-    def __init__(self):
+    update_found = Signal(object)      # a newer release (dict) or None, from the check thread
+    instance_cmd = Signal(str)         # "show" from a second start of the program
+
+    def __init__(self, tray_only=False):
         super().__init__()
+        self.tray = None
+        self.tray_only = tray_only      # started by the login entry: tray icon first, window only on request
+        self._quitting = False
+        self._upd = None
         self.setWindowTitle(f"{APP_NAME}")
         icon = app_qicon()
         if not icon.isNull():
@@ -233,6 +240,27 @@ class Main(QMainWindow):
         head.addWidget(title)
         head.addStretch(1)
         v.addLayout(head)
+
+        # "Linux Guard X is out" banner: shown only when an earlier check found a newer release
+        self.banner = QFrame()
+        self.banner.setFrameShape(QFrame.StyledPanel)
+        self.banner.setStyleSheet("QFrame { background: #e8f1ff; border: 1px solid #3b82f6; border-radius: 6px; }"
+                                  "QLabel { color: #10305f; border: none; background: transparent; }")
+        bl = QHBoxLayout(self.banner)
+        self.banner_text = QLabel("")
+        self.banner_text.setWordWrap(True)
+        self.b_banner_go = QPushButton("Update now")
+        self.b_banner_news = QPushButton("What's new")
+        self.b_banner_hide = QPushButton("Later")
+        bl.addWidget(self.banner_text, 1)
+        for b in (self.b_banner_go, self.b_banner_news, self.b_banner_hide):
+            bl.addWidget(b)
+        self.b_banner_go.clicked.connect(self.on_update_now)
+        self.b_banner_news.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
+            (self._upd or {}).get("url") or updater.RELEASES_PAGE)))
+        self.b_banner_hide.clicked.connect(self.banner.hide)
+        self.banner.hide()
+        v.addWidget(self.banner)
 
         cards = QHBoxLayout()
         self.c_sig, self.c_watch = Card("Virus signatures"), Card("Downloads watch")
@@ -290,6 +318,96 @@ class Main(QMainWindow):
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start(30000)
         self.run_task("Getting ready", self._t_prepare)
+        self.update_found.connect(self.show_update)
+        self.instance_cmd.connect(self._on_instance_cmd)
+        QTimer.singleShot(0, self._boot)
+
+    # ------------------------------------------------------------ update notice, tray
+    def _boot(self):
+        """After the window exists (it never waits for this): tray icon, saved update notice, then the daily check."""
+        self.show_update(updater.available())
+        self._init_tray()
+        QTimer.singleShot(4000, self._start_update_check)
+
+    def _start_update_check(self):
+        def run():
+            try:
+                self.update_found.emit(updater.check(notify_user=True))
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()      # daemon: never holds the program back at exit
+
+    def _on_instance_cmd(self, cmd):
+        if cmd == "show":
+            if self.tray:
+                self.tray.open_window()
+            else:
+                self.show()
+                self.raise_()
+                self.activateWindow()
+
+    def show_update(self, upd):
+        self._upd = upd
+        if upd:
+            self.banner_text.setText(f"<b>Linux Guard {upd['version']} is out.</b> You have {__version__}. "
+                                     "Update now downloads it, checks it and installs it; your settings and quarantine stay.")
+            self.banner.show()
+        else:
+            self.banner.hide()
+        if self.tray:
+            self.tray.refresh(self.state, upd)
+
+    def on_update_now(self):
+        upd = self._upd or updater.available()
+        if not upd:
+            QMessageBox.information(self, APP_NAME, f"{APP_NAME} {__version__} is the newest version.")
+            return
+        if not self.unlock("self-update"):
+            return
+        if QMessageBox.question(self, APP_NAME, f"Download Linux Guard {upd['version']}, check it against SHA256SUMS and "
+                                "install it?\n\nYour settings, signatures and quarantine are kept. Open Linux Guard "
+                                "again afterwards.") != QMessageBox.Yes:
+            return
+        self.run_task("Updating Linux Guard", self._t_selfupdate, after=self._after_selfupdate)
+
+    def _t_selfupdate(self, w):
+        ok, msg = updater.self_update(out=w.say, progress=lambda ph, d, t: w.prog(ph, d, t, "Linux-Guard-x86_64.AppImage"))
+        self._selfupdate_ok = ok
+        return msg
+
+    def _after_selfupdate(self):
+        if getattr(self, "_selfupdate_ok", False):
+            QMessageBox.information(self, APP_NAME, "The new version is installed. Close Linux Guard and open it again "
+                                    "to use it (menu entry or: linux-guard).")
+            self.show_update(None)
+
+    def _init_tray(self):
+        if os.environ.get("LG_NO_TRAY") or self.tray:
+            if self.tray_only:
+                QApplication.quit()
+            return
+        try:
+            from . import tray
+            self.tray = tray.TrayIcon(self, self.windowIcon() if not self.windowIcon().isNull() else app_qicon())
+            self.tray.start()
+        except Exception:
+            self.tray = None
+            self.on_tray_ready(False)
+
+    def on_tray_ready(self, ok):
+        """The tray icon is shown (ok) or the desktop has none (not ok: skipped quietly)."""
+        QApplication.setQuitOnLastWindowClosed(not ok)
+        if ok:
+            self.tray.refresh(self.state, self._upd)
+        else:
+            self.tray = None
+            if self.tray_only:               # nothing to show and no window wanted: exit without a word
+                QApplication.quit()
+
+    def quit_app(self):
+        self._quitting = True
+        self.close()
+        QApplication.quit()
 
     # ------------------------------------------------------------ tabs
     def _build_scan_tab(self):
@@ -389,6 +507,22 @@ class Main(QMainWindow):
         self.s_auto = QCheckBox("Update the virus signatures automatically every 6 hours")
         self.s_auto.setChecked(watch.timer_is_on())
         form.addRow("", self.s_auto)
+        self.s_ucheck = QCheckBox("Once a day, check whether a newer Linux Guard is out (only asks GitHub; never installs by itself)")
+        self.s_ucheck.setChecked(bool(cfg.get("update_check", True)))
+        form.addRow("Program updates:", self.s_ucheck)
+        self.s_tmin = QCheckBox("Closing the window keeps Linux Guard in the system tray (if the desktop has one)")
+        self.s_tmin.setChecked(bool(cfg.get("tray_minimize", True)))
+        form.addRow("Tray icon:", self.s_tmin)
+        self.s_tauto = QCheckBox("Start the tray icon when I log in")
+        self.s_tauto.setChecked(bool(cfg.get("tray_autostart", True)))
+        form.addRow("", self.s_tauto)
+        tnote = QLabel("No tray icon on GNOME? GNOME has no system tray of its own. Install the \"AppIndicator and "
+                       "KStatusNotifierItem Support\" extension (Ubuntu has it on already; Fedora: sudo dnf install "
+                       "gnome-shell-extension-appindicator, then enable it in Extensions). Without a tray Linux Guard "
+                       "simply works without the icon.")
+        tnote.setWordWrap(True)
+        tnote.setStyleSheet("color: gray")
+        form.addRow("", tnote)
         outer.addLayout(form)
 
         g = QGroupBox("Scheduled scan")
@@ -903,6 +1037,9 @@ class Main(QMainWindow):
         new["media_usb"] = self.s_usb.isChecked()
         new["media_optical"] = self.s_opt.isChecked()
         new["media_scan_type"] = self.s_mtype.currentData()
+        new["update_check"] = self.s_ucheck.isChecked()
+        new["tray_minimize"] = self.s_tmin.isChecked()
+        new["tray_autostart"] = self.s_tauto.isChecked()
         return new
 
     def on_save_settings(self):
@@ -917,6 +1054,8 @@ class Main(QMainWindow):
         if not self.unlock("settings"):
             return
         save_config(new)
+        if "tray_autostart" in changed:
+            desktop.tray_autostart_apply(new)
         log_action("settings", detail=", ".join(f"{k}={new[k]}" for k in sorted(changed)) +
                    (f" auto_update={timer_now}" if timer_was != timer_now else ""))
         sched = changed & {"schedule", "schedule_type", "schedule_time", "schedule_weekday"}
@@ -963,6 +1102,8 @@ class Main(QMainWindow):
 
     def apply_status(self, st):
         self.state = st
+        if self.tray:
+            self.tray.refresh(st, self._upd)
         info = st["info"]
         c = info["clamav"]
         if c:
@@ -1040,6 +1181,14 @@ class Main(QMainWindow):
             add_row(self.ltable, [r.get("time", ""), a, r.get("path", ""), r.get("detail", "")], color)
 
     def closeEvent(self, e):
+        if (self.tray and self.tray.active and not self._quitting and
+                (self.tray_only or load_config().get("tray_minimize", True))):
+            e.ignore()                       # keep running in the tray; "Quit tray" really quits
+            self.hide()
+            self.tray.note_hidden_once()
+            return
+        if self.tray:
+            self.tray.stop()
         for wk in (self.worker, self.status_worker):
             if wk and wk.isRunning():
                 if hasattr(wk, "cancelled"):
@@ -1249,14 +1398,71 @@ def make_app():
     return app
 
 
-def main():
+def _instance_path():
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, f"linux-guard-{os.getuid()}.sock")
+
+
+def _already_running(command=b"show\n"):
+    """If another Linux Guard window/tray process is running, tell it to show its window and return True."""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(_instance_path())
+        s.sendall(command)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _serve_instance(w):
+    """Listen for 'show' from a second start, so there is one window and one tray icon (plain unix socket in
+    a daemon thread: QtNetwork is not part of the AppImage)."""
+    import socket, atexit
+    path = _instance_path()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        try:
+            os.unlink(path)                              # a stale file from a crash
+        except OSError:
+            pass
+        srv.bind(path)
+        os.chmod(path, 0o600)
+        srv.listen(4)
+    except OSError:
+        srv.close()
+        return None
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+                c.settimeout(1)
+                data = c.recv(16)
+                c.close()
+            except OSError:
+                return
+            w.instance_cmd.emit(data.decode("ascii", "ignore").strip())
+    threading.Thread(target=loop, daemon=True).start()
+    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
+    return srv
+
+
+def main(tray_only=False):
     setup_qt_env()
     app = make_app()
+    if _already_running(b"tray\n" if tray_only else b"show\n"):
+        return 0                                       # the running one shows its window; nothing else to do
     apply_palette(app)
     try:                                               # follow a dark/light switch while the window is open
         app.styleHints().colorSchemeChanged.connect(lambda *_a: apply_palette(app))
     except AttributeError:
         pass
-    w = Main()
-    w.show()
+    w = Main(tray_only=tray_only)
+    w._instance_server = _serve_instance(w)
+    if not tray_only:
+        w.show()
     return app.exec()

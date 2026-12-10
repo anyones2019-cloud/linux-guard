@@ -50,6 +50,15 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.7" date="2026-12-10">
+      <description>
+        <p>One-line installer (install.sh). A tray icon (i3, Sway, Hyprland, KDE, XFCE, Cinnamon, GNOME with AppIndicator)
+        and a once-a-day notice with a checked one-click update when a newer release is out (can be turned off). The bundled YARA module is now built on Ubuntu 22.04, so
+        the AppImage starts on systems with glibc 2.35 (Ubuntu 22.04, Linux Mint 21) and the build refuses
+        any file that needs a newer glibc. Includes everything since 1.0.4: scheduled scans, USB and disc
+        scans, a master password, ufw support, no password windows just to look, and the new icon.</p>
+      </description>
+    </release>
     <release version="1.0.6" date="2026-12-10">
       <description>
         <p>Firewall support for ufw (Ubuntu, Debian, Arch, CachyOS) next to firewalld. Reading the firewall
