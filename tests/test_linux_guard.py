@@ -872,9 +872,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.5")
+        self.assertEqual(linuxguard.__version__, "1.0.6")
         lines = cli.status_lines()
-        self.assertIn("1.0.5", lines[0])
+        self.assertIn("1.0.6", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1751,7 +1751,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.5", txt)
+        self.assertIn("Linux Guard 1.0.6", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -1878,7 +1878,8 @@ class T100Themes(unittest.TestCase):
         self.assertEqual(pick("gnome", shipped, "GNOME", have_gtk3=True, portal=True), "gtk3")
         self.assertEqual(pick("gnome", shipped, "GNOME", have_gtk3=False, portal=False), "")
         self.assertEqual(pick("gtk3", shipped, "", have_gtk3=False, portal=True), "xdgdesktopportal")
-        self.assertEqual(pick("xdgdesktopportal", shipped, "", portal=False), "xdgdesktopportal")
+        self.assertEqual(pick("xdgdesktopportal", shipped, "", portal=True), "xdgdesktopportal")
+        self.assertEqual(pick("xdgdesktopportal", shipped, "", portal=False), "")     # 1.0.6: must answer
         self.assertEqual(pick("qt6ct", set(), "GNOME", have_gtk3=True, portal=True), "")
 
     def test_setup_qt_env_drops_bad_names(self):
@@ -1930,6 +1931,444 @@ class T101MediaAfterUpgrade(unittest.TestCase):
              mock.patch.object(watch, "media_on", side_effect=lambda: calls.append(2) or (True, "on")):
             desktop._enable_media_after_upgrade()          # switched off in settings: stays off
         self.assertEqual(calls, [1])
+
+
+# ----------------------------------------------------------------------------- 1.0.6
+CACHY_UFW = "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\n"
+
+
+class T102Firewall106(unittest.TestCase):
+    """ufw support, and reading the firewall status never asks polkit for a password."""
+    def setUp(self):
+        from unittest import mock
+        reset()
+        self.mock = mock
+        self.d = Path(tempfile.mkdtemp())
+        self.conf, self.defaults = self.d / "ufw.conf", self.d / "ufw"
+        self.conf.write_text("# /etc/ufw/ufw.conf\nENABLED=yes\nLOGLEVEL=low\n")
+        self.defaults.write_text('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\n'
+                                 'DEFAULT_FORWARD_POLICY="DROP"\nDEFAULT_APPLICATION_POLICY="SKIP"\n')
+        self.cmds = []
+        firewall._auth["denied_until"] = 0.0
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+        firewall._auth["denied_until"] = 0.0
+
+    def fake_run(self, answers):
+        """Record every command; answer from {first-words: (rc, out, err)}."""
+        def run(cmd, **kw):
+            self.cmds.append(list(cmd))
+            for k, v in answers.items():
+                if " ".join(cmd).startswith(k):
+                    return subprocess.CompletedProcess(cmd, v[0], v[1], v[2])
+            return subprocess.CompletedProcess(cmd, 127, "", "not found")
+        return run
+
+    def ufw_env(self, enabled_active=True):
+        m = self.mock
+        return [m.patch.object(firewall, "UFW_CONF", str(self.conf)),
+                m.patch.object(firewall, "UFW_DEFAULTS", str(self.defaults)),
+                m.patch.object(firewall, "firewalld_installed", return_value=False),
+                m.patch.object(firewall, "ufw_installed", return_value=True),
+                m.patch.object(firewall, "read_sysctl", return_value="0"),
+                m.patch.object(firewall, "run", self.fake_run(
+                    {"systemctl is-active ufw": (0 if enabled_active else 3,
+                                                 "active\n" if enabled_active else "inactive\n", "")}))]
+
+    def test_ufw_status_matches_cachyos_output(self):
+        import contextlib
+        with contextlib.ExitStack() as st:
+            for p in self.ufw_env():
+                st.enter_context(p)
+            u = firewall.ufw_status(str(self.conf), str(self.defaults))
+            full = firewall.status()
+            text = "\n".join(firewall.status_text(full))
+            summ = firewall.summary(full)
+        self.assertTrue(u["running"] and u["hardened"])
+        # the same words as `sudo ufw status verbose` on David's CachyOS
+        self.assertEqual(u["defaults"], CACHY_UFW.splitlines()[2].split(": ", 1)[1])
+        self.assertEqual(full["backend"], "ufw")
+        self.assertTrue(full["hardened"])
+        self.assertIn("ufw active and hardened", summ)
+        self.assertIn("deny (incoming), allow (outgoing), disabled (routed)", text)
+        self.assertNotIn("zone None", text + summ)
+        self.assertFalse(any(c[0] in ("pkexec", "sudo", "ufw", "firewall-cmd") for c in self.cmds), self.cmds)
+        self.assertFalse(firewall.undo_possible(full))         # hardened by David, not by Linux Guard
+
+    def test_ufw_not_hardened_and_switched_off(self):
+        import contextlib
+        self.defaults.write_text('DEFAULT_INPUT_POLICY="ACCEPT"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\n')
+        with contextlib.ExitStack() as st:
+            for p in self.ufw_env():
+                st.enter_context(p)
+            s1 = firewall.status()
+        self.assertTrue(s1["running"])
+        self.assertFalse(s1["hardened"])
+        self.assertIn("allow (incoming)", firewall.summary(s1))
+        self.conf.write_text("ENABLED=no\n")
+        with contextlib.ExitStack() as st:
+            for p in self.ufw_env(enabled_active=False):
+                st.enter_context(p)
+            s2 = firewall.status()
+        self.assertFalse(s2["running"])
+        self.assertIn("switched off", firewall.summary(s2))
+
+    def test_cli_status_line_has_no_zone_none(self):
+        import contextlib
+        with contextlib.ExitStack() as st:
+            for p in self.ufw_env():
+                st.enter_context(p)
+            lines = cli.status_lines()
+        fw_line = [l for l in lines if "Firewall" in l][0]
+        self.assertIn("ufw active and hardened", fw_line)
+        self.assertNotIn("zone None", "\n".join(lines))
+
+    def test_no_firewall_offers_install_command(self):
+        osr = self.d / "os-release"
+        osr.write_text('ID=debian\nVERSION_ID="13"\n')
+        self.assertEqual(firewall.install_hint(str(osr)), "sudo apt install ufw")
+        osr.write_text('ID=fedora\n')
+        self.assertEqual(firewall.install_hint(str(osr)), "sudo dnf install firewalld")
+        m = self.mock
+        with m.patch.object(firewall, "firewalld_installed", return_value=False), \
+             m.patch.object(firewall, "ufw_installed", return_value=False), \
+             m.patch.object(firewall, "install_hint", return_value="sudo apt install ufw"):
+            st = firewall.status()
+            text = "\n".join(firewall.status_text(st))
+            ok, msg = firewall.harden()
+        self.assertFalse(st["available"])
+        self.assertIn("sudo apt install ufw", text)
+        self.assertIn("not installed", firewall.summary(st))
+        self.assertFalse(ok)
+        self.assertIn("sudo apt install ufw", msg)
+
+    def test_firewalld_status_never_asks_polkit(self):
+        """Fedora i3 / EndeavourOS: polkit would want a password just to read. pkcheck says so quietly,
+        and then firewall-cmd is not run at all; the card says 'running (details need admin)'."""
+        m = self.mock
+        answers = {"systemctl is-active firewalld": (0, "active\n", ""),
+                   "pkcheck": (2, "", "Authorization requires authentication but no agent is available.")}
+        with m.patch.object(firewall, "firewalld_installed", return_value=True), \
+             m.patch.object(firewall, "ufw_installed", return_value=False), \
+             m.patch.object(firewall.shutil, "which", side_effect=lambda n, *a, **k: "/usr/bin/" + n), \
+             m.patch.object(firewall, "run", self.fake_run(answers)), \
+             m.patch.object(firewall.os, "geteuid", return_value=1000):
+            for _ in range(6):                                  # the GUI refreshes every 30 s
+                st = firewall.status()
+            text = "\n".join(firewall.status_text(st))
+        self.assertTrue(st["running"])
+        self.assertTrue(st["need_admin"])
+        self.assertIn("details need admin", firewall.summary(st))
+        self.assertNotIn("NOT running", text)
+        self.assertFalse([c for c in self.cmds if c[0] in ("firewall-cmd", "pkexec", "sudo")], self.cmds)
+        for c in self.cmds:
+            if c[0] == "pkcheck":
+                self.assertNotIn("--allow-user-interaction", c)
+
+    def test_firewalld_auth_failure_is_remembered(self):
+        """No pkcheck: firewall-cmd's 'Authorization failed' is caught once, then not asked again."""
+        m = self.mock
+        answers = {"systemctl is-active firewalld": (0, "active\n", ""),
+                   "firewall-cmd": (11, "", "Authorization failed.\n    Make sure polkit agent is running or "
+                                           "run the application as superuser.")}
+        which = lambda n, *a, **k: None if n == "pkcheck" else "/usr/bin/" + n  # noqa: E731
+        with m.patch.object(firewall, "firewalld_installed", return_value=True), \
+             m.patch.object(firewall, "ufw_installed", return_value=False), \
+             m.patch.object(firewall.shutil, "which", side_effect=which), \
+             m.patch.object(firewall, "run", self.fake_run(answers)), \
+             m.patch.object(firewall.os, "geteuid", return_value=1000):
+            st = firewall.status()
+            n = len([c for c in self.cmds if c[0] == "firewall-cmd"])
+            st2 = firewall.status()
+        self.assertTrue(st["running"] and st["need_admin"])
+        self.assertTrue(st2["running"] and st2["need_admin"])
+        self.assertEqual(n, 1)
+        self.assertEqual(len([c for c in self.cmds if c[0] == "firewall-cmd"]), 1)
+
+    def test_firewalld_readable_status(self):
+        m = self.mock
+        answers = {"systemctl is-active firewalld": (0, "active\n", ""), "pkcheck": (0, "", ""),
+                   "firewall-cmd --get-default-zone": (0, "public\n", ""),
+                   "firewall-cmd --get-log-denied": (0, "off\n", ""),
+                   "firewall-cmd --get-active-zones": (0, "public\n  interfaces: enp1s0\n", ""),
+                   "firewall-cmd --zone=public --list-services": (0, "ssh dhcpv6-client\n", ""),
+                   "firewall-cmd --zone=public --list-ports": (0, "\n", "")}
+        with m.patch.object(firewall, "firewalld_installed", return_value=True), \
+             m.patch.object(firewall, "ufw_installed", return_value=False), \
+             m.patch.object(firewall.shutil, "which", side_effect=lambda n, *a, **k: "/usr/bin/" + n), \
+             m.patch.object(firewall, "run", self.fake_run(answers)), \
+             m.patch.object(firewall.os, "geteuid", return_value=1000):
+            st = firewall.status()
+        self.assertEqual(st["default_zone"], "public")
+        self.assertIn("standard (firewalld zone public)", firewall.summary(st))
+        self.assertFalse([c for c in self.cmds if c[0] in ("pkexec", "sudo") or "--permanent" in c])
+        self.assertFalse([c for c in self.cmds if c[:2] == ["firewall-cmd", "--state"]])  # systemd answered
+
+    def test_ufw_scripts_and_undo_restores(self):
+        h = firewall.ufw_harden_script()
+        u = firewall.ufw_undo_script({"prev_enabled": "no", "prev_input": "ACCEPT", "prev_output": "ACCEPT"})
+        for sc in (h, u):
+            r = subprocess.run(["bash", "-n"], input=sc, text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for want in ("default deny incoming", "default allow outgoing", "--force enable"):
+            self.assertIn(want, h)
+        self.assertIn("default allow incoming", u)
+        self.assertIn("u disable", u)
+        u2 = firewall.ufw_undo_script({"prev_enabled": "yes", "prev_input": "DROP", "prev_output": "ACCEPT"})
+        self.assertNotIn("disable", u2)
+        self.assertIn("default deny incoming", u2)
+
+    def test_ufw_harden_asks_once_and_saves_previous_state(self):
+        import contextlib
+        calls = []
+        self.conf.write_text("ENABLED=no\n")
+        self.defaults.write_text('DEFAULT_INPUT_POLICY="ACCEPT"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\n')
+        out = "LG_PREV_ENABLED=no\nLG_PREV_INPUT=ACCEPT\nLG_PREV_OUTPUT=ACCEPT\n  ufw default deny incoming\n"
+        with contextlib.ExitStack() as st:
+            for p in self.ufw_env(enabled_active=False):
+                st.enter_context(p)
+            st.enter_context(self.mock.patch.object(firewall, "run_as_root",
+                                                    side_effect=lambda sc, gui=False: calls.append(sc) or (0, out)))
+            msgs = []
+            ok, msg = firewall.harden(gui=True, out=msgs.append)
+            rec = common.read_state("firewall.json")
+            ok2, _ = firewall.undo(gui=True, out=msgs.append)
+        self.assertTrue(ok and ok2)
+        self.assertEqual(len(calls), 2)                     # one password window for harden, one for undo
+        self.assertIn("--force enable", calls[0])
+        self.assertEqual((rec["backend"], rec["prev_enabled"], rec["prev_input"]), ("ufw", "no", "ACCEPT"))
+        self.assertIn("u disable", calls[1])
+        self.assertFalse(any(x.startswith("LG_PREV_") for x in msgs))
+
+    def test_no_polkit_agent_gives_terminal_command(self):
+        d = Path(tempfile.mkdtemp())
+        pk = d / "pkexec"
+        pk.write_text("#!/bin/sh\necho 'Error executing command as another user: No authentication agent found.'\n"
+                      "exit 127\n")
+        os.chmod(pk, 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = f"{d}:{old}"
+        try:
+            rc, txt = firewall.run_as_root("echo hi", gui=True)
+            with self.mock.patch.object(firewall, "backend", return_value="ufw"), \
+                 self.mock.patch.object(firewall, "ufw_status", return_value={"enabled": True, "input": "DROP",
+                                                                              "output": "ACCEPT"}):
+                ok, msg = firewall.harden(gui=True, out=lambda *a: None)
+        finally:
+            os.environ["PATH"] = old
+            shutil.rmtree(d)
+        self.assertEqual(rc, 125)
+        self.assertFalse(ok)
+        self.assertIn("no polkit authentication agent", msg)
+        self.assertIn("firewall harden", msg)
+
+    def test_status_wording_never_mentions_changing(self):
+        st = {"available": True, "backend": "firewalld", "running": True, "need_admin": True}
+        txt = "\n".join(firewall.status_text(st)) + firewall.summary(st)
+        self.assertNotIn("changing", txt.lower())
+        self.assertNotIn("not running", txt.lower())
+
+
+class T103Desktop106(unittest.TestCase):
+    def test_icon_is_not_null_and_has_every_size(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from linuxguard import gui, desktop
+        src = Path(tempfile.mkdtemp()) / "hicolor"
+        for sz in (16, 32, 48, 256):
+            (src / f"{sz}x{sz}" / "apps").mkdir(parents=True)
+            shutil.copyfile(Path(W) / "packaging" / "icons" / f"linux-guard-{sz}.png",
+                            src / f"{sz}x{sz}" / "apps" / f"{desktop.APP_ID}.png")
+        # the AppImage's .DirIcon is a relative symlink: it must not be what the icon depends on
+        os.symlink(f"{desktop.APP_ID}.png", src.parent / ".DirIcon")
+        env = {k: os.environ.get(k) for k in ("LG_ICON_DIR", "LG_ICON")}
+        os.environ["LG_ICON_DIR"], os.environ["LG_ICON"] = str(src), str(src.parent / ".DirIcon")
+        try:
+            app = gui.make_app()
+            icon = gui.app_qicon()
+            self.assertFalse(icon.isNull())
+            self.assertGreaterEqual(len(icon.availableSizes()), 4)
+            self.assertFalse(app.windowIcon().isNull())
+            from PySide6.QtGui import QGuiApplication
+            self.assertEqual(QGuiApplication.desktopFileName(), desktop.APP_ID)
+            w = gui.Main()
+            self.assertFalse(w.windowIcon().isNull())
+            deadline = time.time() + 30
+            while any(x and x.isRunning() for x in (w.worker, w.status_worker)) and time.time() < deadline:
+                app.processEvents()
+                time.sleep(0.05)
+            w.timer.stop()
+            w.close()
+        finally:
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            shutil.rmtree(src.parent)
+
+    def test_portal_theme_only_when_portal_answers(self):
+        from unittest import mock
+        try:
+            from linuxguard import gui
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        # listed as activatable but not answering (i3 / Sway): no portal theme
+        with mock.patch.object(gui, "_run_quiet", return_value=""), \
+             mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}):
+            self.assertFalse(gui.portal_available())
+        with mock.patch.object(gui, "_run_quiet", return_value="(<uint32 2>,)\n"), \
+             mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}):
+            self.assertTrue(gui.portal_available())
+        env = dict(os.environ)
+        try:
+            with mock.patch.object(gui, "portal_available", return_value=False):
+                os.environ.update(LG_ORIG_QPA_THEME="xdgdesktopportal", XDG_CURRENT_DESKTOP="i3")
+                gui.setup_qt_env()
+                self.assertNotEqual(os.environ.get("QT_QPA_PLATFORMTHEME"), "xdgdesktopportal")
+                self.assertIn("qt.qpa.services.warning=false", os.environ["QT_LOGGING_RULES"])
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+
+    def test_notifications_use_the_penguin(self):
+        from unittest import mock
+        from linuxguard import desktop
+        src = Path(tempfile.mkdtemp()) / "hicolor"
+        (src / "256x256" / "apps").mkdir(parents=True)
+        (src / "256x256" / "apps" / f"{desktop.APP_ID}.png").write_bytes(b"png")
+        seen = []
+        with mock.patch.dict(os.environ, {"LG_ICON_DIR": str(src)}), \
+             mock.patch.object(common.shutil, "which", side_effect=lambda n: "/usr/bin/notify-send"
+                               if n == "notify-send" else None), \
+             mock.patch.object(common.subprocess, "run", side_effect=lambda cmd, **kw: seen.append(cmd)):
+            common.notify("Threat found", "x", urgency="critical")
+        shutil.rmtree(src.parent)
+        cmd = seen[0]
+        self.assertEqual(cmd[cmd.index("-a") + 1], "Linux Guard")
+        icon = cmd[cmd.index("-i") + 1]
+        self.assertTrue(icon.endswith(f"{desktop.APP_ID}.png") or icon == desktop.APP_ID, icon)
+        self.assertNotIn("security", icon)
+        self.assertIn(f"string:desktop-entry:{desktop.APP_ID}", cmd)
+
+    def test_launcher_and_trusted_desktop_file(self):
+        from unittest import mock
+        from linuxguard import desktop
+        app = Path(tempfile.mkdtemp()) / "Linux Guard's.AppImage"
+        app.write_bytes(b"x")
+        p = desktop.install_launcher(app)
+        self.assertEqual(p, desktop.LAUNCHER)
+        self.assertTrue(os.access(p, os.X_OK))
+        self.assertEqual(desktop.launcher_target(), str(app))
+        r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(desktop.remove_launcher())
+        self.assertFalse(p.exists())
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("#!/bin/sh\necho someone else's\n")       # not ours: left alone
+        self.assertIsNone(desktop.install_launcher(app))
+        self.assertFalse(desktop.remove_launcher())
+        p.unlink()
+        calls = []
+        with mock.patch.object(desktop.shutil, "which", side_effect=lambda n: "/usr/bin/gio" if n == "gio" else None), \
+             mock.patch.object(desktop, "run", side_effect=lambda cmd, **kw: calls.append(cmd) or
+                               subprocess.CompletedProcess(cmd, 0, "", "")):
+            self.assertTrue(desktop.trust_desktop_file(app))
+        self.assertEqual(calls[0], ["gio", "set", str(app), "metadata::trusted", "true"])
+        shutil.rmtree(app.parent)
+
+    def test_watch_on_creates_downloads_and_logs_folder(self):
+        from unittest import mock
+        reset()
+        dl = common.downloads_dir()
+        if dl.exists():
+            shutil.rmtree(dl)
+        with mock.patch.object(watch, "exe_for_units", return_value="/opt/x/Linux-Guard.AppImage"), \
+             mock.patch.object(watch, "_write_units"), \
+             mock.patch.object(watch, "systemctl", return_value=subprocess.CompletedProcess([], 0, "", "")):
+            ok, _ = watch.watch_on()
+        self.assertTrue(ok)
+        self.assertTrue(dl.is_dir())
+        last = [r for r in common.read_log(50) if r.get("action") == "watch-on"][-1]
+        self.assertIn(str(dl), last["detail"])
+        self.assertNotIn("AppImage", last["detail"])
+
+
+class T104DiscOnce(unittest.TestCase):
+    def setUp(self):
+        reset()
+
+    def run_session(self, plan, ident="sr0|uuid=2026-12-01-10-00-00-00"):
+        """One media service run (one log-in): plan = what is plugged in but not opened, per loop."""
+        from unittest import mock
+        told = []
+        state = {"i": 0}
+
+        def stop():
+            state["i"] += 1
+            return state["i"] > len(plan)
+        with mock.patch.object(media, "removable_mounts", return_value=[]), \
+             mock.patch.object(media, "plugged_unmounted", side_effect=lambda rows: plan[min(state["i"], len(plan) - 1)]), \
+             mock.patch.object(media, "device_identity", return_value=ident), \
+             mock.patch.object(media, "TELL_AFTER", 0):
+            media.run_media(log=lambda *a: None, stop=stop, poll_ms=1, settle=0,
+                            notify_fn=lambda t, b, *a, **k: told.append(b))
+        return told
+
+    def test_same_disc_is_announced_once_across_logins(self):
+        disc = {"sr0": "optical"}
+        self.assertEqual(len(self.run_session([disc, disc, disc])), 1)     # first log-in: told once
+        self.assertEqual(self.run_session([disc, disc]), [])                # log in again: not again
+        self.assertEqual(self.run_session([disc]), [])                      # window opened (service restart)
+        self.assertEqual(self.run_session([{}, {}]), [])                     # disc taken out: forgotten
+        self.assertEqual(len(self.run_session([disc])), 1)                  # put back in: told again
+        self.assertEqual(len(self.run_session([disc], ident="sr0|uuid=OTHER")), 1)   # another disc
+
+    def test_device_identity_uses_uuid_or_size(self):
+        root, sysb = fake_sysfs()
+        by = Path(tempfile.mkdtemp())
+        (by / "by-uuid").mkdir()
+        os.symlink("/dev/sdb1", by / "by-uuid" / "ABCD-1234")
+        self.assertEqual(media.device_identity("sdb", sysb, str(by)), "sdb|uuid=ABCD-1234")
+        self.assertEqual(media.device_identity("mmcblk0", sysb, str(by)), "mmcblk0|size=1000")
+        shutil.rmtree(by)
+        shutil.rmtree(root)
+
+
+class T105Layout(unittest.TestCase):
+    def test_small_window_scrolls_instead_of_overlapping(self):
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=os.path.join(W, "src"))
+        for size in ("800x500", "1024x544"):
+            shot = Path(tempfile.mkdtemp()) / f"small-{size}.png"
+            r = subprocess.run([sys.executable, "-c", "import sys; from linuxguard import cli; sys.exit(cli.main())",
+                                "gui-check", "--seconds", "1", "--size", size, "--screenshot", str(shot)],
+                               env=env, capture_output=True, text=True, timeout=120)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            self.assertIn(f"size={size}", out)
+            self.assertIn("icon=ok", out)
+            self.assertGreater(shot.stat().st_size, 1000)
+            shutil.rmtree(shot.parent)
+        try:
+            from PySide6.QtWidgets import QApplication, QScrollArea
+        except ImportError:
+            return
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        w = gui.Main()
+        self.assertIsInstance(w.centralWidget(), QScrollArea)
+        self.assertGreaterEqual(w.minimumWidth(), 600)
+        deadline = time.time() + 30
+        while any(x and x.isRunning() for x in (w.worker, w.status_worker)) and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        w.timer.stop()
+        w.close()
 
 
 if __name__ == "__main__":

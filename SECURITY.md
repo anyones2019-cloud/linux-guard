@@ -30,9 +30,10 @@ projects, although I am happy to hear about them so I can ship an updated build.
 ## Things to know
 
 - The firewall step runs a generated shell script as root through `pkexec` or `sudo`, after
-  you enter your password. The script is built from fixed text and a few values read from
-  firewalld and NetworkManager (quoted). You can read exactly what it does in
-  `src/linuxguard/firewall.py`.
+  you enter your password (once per Harden or Undo). The script is built from fixed text and a
+  few values read from firewalld, ufw and NetworkManager (quoted). You can read exactly what it
+  does in `src/linuxguard/firewall.py`. Reading the firewall status never runs anything as root
+  and never asks polkit for a password (it checks with `pkcheck`, non-interactively, first).
 - Quarantined files are scrambled and mode 000. That keeps them from running by accident. It is
   not encryption.
 

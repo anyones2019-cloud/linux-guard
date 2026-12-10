@@ -255,11 +255,50 @@ def _state():
     return st if isinstance(st, dict) else {}
 
 
+def _save_state(boot, scanned, announced):
+    try:
+        write_state("media.json", {"boot": boot, "scanned": sorted(scanned)[-200:],
+                                   "announced": sorted(announced)[-100:]})
+    except OSError:
+        pass
+
+
+DISK_BY = "/dev/disk"
+
+
+def device_identity(dev, sysb=SYS_BLOCK, by=DISK_BY):
+    """'dev|ID' for a plugged-in drive or disc: its filesystem UUID or label (from /dev/disk/by-uuid,
+    by-label), otherwise its size. The same disc in the same drive gives the same identity after a
+    log-in or a reboot, a different disc gives a new one."""
+    ids = []
+    for kind in ("by-uuid", "by-label"):
+        d = os.path.join(by, kind)
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                tgt = os.path.basename(os.path.realpath(os.path.join(d, n)))
+            except OSError:
+                continue
+            if tgt == dev or (tgt.startswith(dev) and tgt != dev):
+                ids.append(f"{kind[3:]}={n}")
+        if ids:
+            break
+    if not ids:
+        ids.append("size=" + (_read(os.path.join(sysb, dev, "size")) or "?"))
+    return f"{dev}|{','.join(ids)}"
+
+
 def run_media(log=print, stop=None, poll_ms=POLL_MS, settle=SETTLE_SECS, notify_fn=notify):
     """Main loop of the 'media-run' service."""
     boot = boot_id()
     st = _state()
     scanned = set(st.get("scanned", [])) if st.get("boot") == boot else set()
+    # drives / discs already announced ("... found, open it to scan"), kept in the state folder so logging
+    # in again, a restart of this service or opening the window does not announce the same disc again
+    announced = set(st.get("announced", []))
     told = {}                                  # device -> time first seen unmounted (0 = already told)
     cfg = load_config()
     log("watching for USB drives (USB-A / USB-C), memory cards and discs: "
@@ -289,10 +328,7 @@ def run_media(log=print, stop=None, poll_ms=POLL_MS, settle=SETTLE_SECS, notify_
                 continue
             pending.pop(k)
             scanned.add(k)
-            try:
-                write_state("media.json", {"boot": boot, "scanned": sorted(scanned)[-200:]})
-            except OSError:
-                pass
+            _save_state(boot, scanned, announced)
             try:
                 scan_mount(current[k], cfg, log, notify_fn)
             except Exception as e:             # keep watching whatever happens
@@ -300,21 +336,35 @@ def run_media(log=print, stop=None, poll_ms=POLL_MS, settle=SETTLE_SECS, notify_
                 log_action("media-error", current[k].dest, str(e))
         scanned &= set(current)                # unmounted: forget it (the kernel reuses mount ids)
         try:
-            waiting = plugged_unmounted(rows)
+            waiting, look_ok = plugged_unmounted(rows), True
         except OSError:
-            waiting = {}
+            waiting, look_ok = {}, False
         for dev, kind in waiting.items():
             since = told.setdefault(dev, now)
             if since and now - since >= TELL_AFTER and _wanted(kind, cfg):
                 told[dev] = 0                  # said it once for this plug-in
+                ident = device_identity(dev)
+                if ident in announced:
+                    continue                   # same drive / disc as before: no second pop-up
+                announced.add(ident)
+                _save_state(boot, scanned, announced)
                 notify_fn("Linux Guard", f"{KIND_LABEL[kind].capitalize()} found ({dev}). It is checked for malware "
                           "as soon as you open it.")
                 log(f"{KIND_LABEL[kind]} {dev} plugged in, not opened yet")
+        changed = False
         for dev in list(told):
             if dev not in waiting and told[dev]:
                 told.pop(dev)                  # mounted (or pulled out) before we said anything
             elif dev not in waiting and not any(m.dev.startswith(dev) for m in current.values()):
                 told.pop(dev)                  # pulled out
+        present = set(waiting) | {m.dev for m in current.values()}
+        for ident in (list(announced) if look_ok else []):   # forget drives / discs that are gone, so a new plug-in is told
+            dev = ident.split("|", 1)[0]
+            if not any(p == dev or p.startswith(dev) for p in present):
+                announced.discard(ident)
+                changed = True
+        if changed:
+            _save_state(boot, scanned, announced)
         if pl is not None:
             ev = pl.poll(1000 if pending else poll_ms)
             if ev:
@@ -325,6 +375,8 @@ def run_media(log=print, stop=None, poll_ms=POLL_MS, settle=SETTLE_SECS, notify_
                     pass
         else:
             time.sleep(1 if pending else poll_ms / 1000)
+    if mf is not None:
+        mf.close()
 
 
 def scan_now(cfg=None, log=print, notify_fn=lambda *a, **k: None):

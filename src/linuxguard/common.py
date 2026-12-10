@@ -208,23 +208,48 @@ def human_size(n):
         n /= 1024
 
 
+APP_ID = "io.github.anyones2019_cloud.LinuxGuard"   # desktop file name = icon name = Wayland app id
+
+
+def app_icon(size=256):
+    """The penguin icon for notifications: the copy in the user's icon folder (made by install), else the
+    one inside the AppImage, else just the icon name (found if the icon theme has it)."""
+    data = _xdg("XDG_DATA_HOME", ".local/share") / "icons/hicolor"
+    cands = [data / f"{size}x{size}/apps/{APP_ID}.png"]
+    src = os.environ.get("LG_ICON_DIR")
+    if src:
+        cands.append(Path(src) / f"{size}x{size}/apps/{APP_ID}.png")
+    if os.environ.get("LG_ICON"):
+        cands.append(Path(os.environ["LG_ICON"]))
+    for c in cands:
+        try:
+            if c.is_file():
+                return str(c.resolve())
+        except OSError:
+            pass
+    return APP_ID
+
+
 def notify(title, body, urgency="normal"):
-    """Desktop notification (KDE shows these). Never raises."""
+    """Desktop notification with the Linux Guard penguin icon and the app name 'Linux Guard'. Never raises."""
+    icon = app_icon()
     try:
         if shutil.which("notify-send"):
-            subprocess.run(["notify-send", "-a", APP_NAME, "-i", "security-low" if urgency == "critical" else "security-high",
+            subprocess.run(["notify-send", "-a", APP_NAME, "-i", icon, "-h", f"string:desktop-entry:{APP_ID}",
                             "-u", urgency, title, body], timeout=10, capture_output=True)
             return True
+        hints = f"{{'desktop-entry': <'{APP_ID}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}"
         if shutil.which("gdbus"):
             subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                             "--object-path", "/org/freedesktop/Notifications",
                             "--method", "org.freedesktop.Notifications.Notify", APP_NAME, "0",
-                            "security-low", title, body, "[]", "{}", "0"], timeout=10, capture_output=True)
+                            icon, title, body, "[]", hints, "-1"], timeout=10, capture_output=True)
             return True
         if shutil.which("busctl"):
             subprocess.run(["busctl", "--user", "call", "org.freedesktop.Notifications",
                             "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
-                            "susssasa{sv}i", APP_NAME, "0", "security-low", title, body, "0", "0", "0"],
+                            "susssasa{sv}i", APP_NAME, "0", icon, title, body, "0",
+                            "1", "desktop-entry", "s", APP_ID, "-1"],
                            timeout=10, capture_output=True)
             return True
     except Exception:

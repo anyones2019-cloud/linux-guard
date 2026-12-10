@@ -6,19 +6,22 @@ import os, shutil, stat
 from pathlib import Path
 
 from .common import (HOME, DATA, CONF_DIR, ensure_dirs, log_action, run, appimage_path, load_config, read_state,
-                     write_state, _xdg)
+                     write_state, _xdg, APP_ID as _APP_ID)
 from . import engine, watch, firewall
 
 APPS_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "applications"
 ICON_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "icons/hicolor/256x256/apps"
 # App ID (AppStream component ID = desktop file name = icon name). 1.0.4 changed the hyphen in the
 # GitHub name to an underscore, because AppStream warns about hyphens in the domain part of an ID.
-APP_ID = "io.github.anyones2019_cloud.LinuxGuard"
+APP_ID = _APP_ID                           # io.github.anyones2019_cloud.LinuxGuard
 DESKTOP_NAME = APP_ID + ".desktop"
 ICON_NAME = APP_ID
 OLD_DESKTOP_NAMES = ("linux-guard.desktop",)        # written by 1.0.0 - 1.0.3
 OLD_ICON_NAMES = ("linux-guard",)
 DESKTOP_FILE = APPS_DIR / DESKTOP_NAME
+BIN_DIR = HOME / ".local/bin"
+LAUNCHER = BIN_DIR / "linux-guard"
+LAUNCHER_MARK = "# Linux Guard launcher (written by 'linux-guard install')"
 
 
 def desktop_dir():
@@ -68,11 +71,77 @@ def install_desktop(exe=None, desktop_icon=True):
             d = dd / DESKTOP_NAME
             d.write_text(desktop_entry(exe))
             os.chmod(d, 0o755)
+            trust_desktop_file(d)
             done.append(str(d))
     migrate_old_menu_entries()             # remove/rename entries and icons left by 1.0.0 - 1.0.3
     _refresh_menus()
     log_action("menu-entry", detail=", ".join(done))
     return done
+
+
+def trust_desktop_file(path):
+    """Mark a desktop shortcut as trusted so GNOME (Nautilus / Desktop Icons) and XFCE start it on a
+    double-click instead of showing a gear with a red X and 'Allow Launching'. Needs gio; never raises."""
+    if not shutil.which("gio"):
+        return False
+    ok = run(["gio", "set", str(path), "metadata::trusted", "true"], timeout=15).returncode == 0
+    if "xfce" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+        import hashlib
+        try:
+            h = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            run(["gio", "set", "-t", "string", str(path), "metadata::xfce-exe-checksum", h], timeout=15)
+        except OSError:
+            pass
+    return ok
+
+
+def launcher_text(exe):
+    q = "'" + str(exe).replace("'", "'\\''") + "'"
+    return f"#!/bin/sh\n{LAUNCHER_MARK}\nexec {q} \"$@\"\n"
+
+
+def _launcher_ours():
+    try:
+        return LAUNCHER_MARK in LAUNCHER.read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def install_launcher(exe):
+    """~/.local/bin/linux-guard, so 'linux-guard' works in a terminal and dmenu / rofi / wofi find it.
+    A file of that name that is not ours is left alone. Returns the path or None."""
+    if LAUNCHER.exists() and not _launcher_ours():
+        return None
+    try:
+        BIN_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = LAUNCHER.with_name(".linux-guard.new")
+        tmp.write_text(launcher_text(exe))
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, LAUNCHER)
+        return LAUNCHER
+    except OSError:
+        return None
+
+
+def launcher_target():
+    try:
+        for ln in LAUNCHER.read_text(errors="replace").splitlines():
+            if ln.startswith("exec "):
+                import shlex
+                return shlex.split(ln[5:])[0]
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def remove_launcher():
+    if _launcher_ours():
+        try:
+            LAUNCHER.unlink()
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def _same_file(a, b):
@@ -280,6 +349,11 @@ def install(out=print):
     else:
         out("Adding Linux Guard to your app menu and desktop...")
         install_desktop(dst)
+    lp = install_launcher(dst)
+    if lp:
+        out(f"Command 'linux-guard' added ({lp}); app launchers such as rofi, wofi and dmenu find it too." +
+            ("" if str(BIN_DIR) in os.environ.get("PATH", "").split(":") else
+             f" ({BIN_DIR} is not in your PATH yet; it usually is after you log in again.)"))
     was_watching = watch.unit_state(watch.WATCH_UNIT)[1] == "enabled"
     ok, msg = watch.timer_on()
     out("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
@@ -330,6 +404,14 @@ def reconcile():
                 log_action("icon-updated")
         if not cur or not cur.exists():
             return
+        lt = launcher_target()
+        if lt and _launcher_ours() and not os.path.exists(lt) and str(lt) != str(cur):
+            install_launcher(cur)             # the AppImage was moved or renamed (Gear Lever update)
+        elif not LAUNCHER.exists() and not read_state("launcher.json") and (
+                str(cur) == str(watch.INSTALL_PATH) or watch.is_gearlever_managed(cur)):
+            write_state("launcher.json", {"done": True})   # once, after an update to 1.0.6
+            if install_launcher(cur):
+                log_action("launcher", detail=str(LAUNCHER))
         _enable_media_after_upgrade()
         old = watch.unit_exe()
         if old and not os.path.exists(old) and str(old) != str(cur) and (
@@ -363,6 +445,8 @@ def firewall_needs_restore():
     """True if Linux Guard's firewall zone is still in place."""
     try:
         st = firewall.status()
+        if st.get("backend") == "ufw":
+            return firewall.undo_possible(st)
         return bool(st.get("available") and st.get("running") and
                     (st.get("default_zone") == firewall.ZONE or firewall.zone_exists()))
     except Exception:
@@ -381,6 +465,7 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
             p.unlink()
     watch.systemctl("daemon-reload")
     gone = remove_own_menu_entries()
+    remove_launcher()
     for d in _icon_dirs():
         for n in (ICON_NAME,) + OLD_ICON_NAMES:
             for ext in (".png", ".svg"):
@@ -390,7 +475,7 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
                         icon.unlink()
                 except OSError:
                     pass
-    out("Background services and menu entries removed.")
+    out("Background services, menu entries and the 'linux-guard' command removed.")
     if restore_firewall:
         if firewall_needs_restore():
             out("The firewall is still set to Linux Guard's zone. Putting it back to how it was "

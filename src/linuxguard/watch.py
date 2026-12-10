@@ -415,11 +415,25 @@ def _need_exe():
     return exe
 
 
+def ensure_watch_dirs(cfg=None):
+    """Create the watched folders (e.g. ~/Downloads on a fresh minimal install) so the watch can start."""
+    made = []
+    for d in watch_dirs(cfg):
+        if not d.exists():
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                made.append(d)
+            except OSError:
+                pass
+    return made
+
+
 def watch_on():
     exe = _need_exe()
+    made = ensure_watch_dirs()
     _write_units(exe)
     r = systemctl("enable", "--now", WATCH_UNIT)
-    log_action("watch-on", detail=str(exe))
+    log_action("watch-on", detail=", ".join(map(str, watch_dirs())) + (" (created)" if made else ""))
     return r.returncode == 0, (r.stderr or r.stdout).strip()
 
 

@@ -88,12 +88,13 @@ def run_checkup(out=print, scan=True, progress=None):
     (ok if watch.timer_is_on() else bad)("Automatic signature updates are " + ("ON" if watch.timer_is_on() else "OFF"))
     st = firewall.status()
     if not st["available"]:
-        bad("firewalld not found")
+        bad("No firewall installed (install one: " + (st.get("install_hint") or firewall.install_hint()) + ")")
     elif not st["running"]:
-        bad("Firewall is not running!")
+        bad("Firewall is not running! (" + firewall.summary(st) + ")")
+    elif st.get("need_admin"):
+        ok("Firewall: " + firewall.summary(st))
     else:
-        (ok if st["hardened"] else bad)("Firewall " + ("hardened" if st["hardened"] else
-                                                       f"not hardened (zone '{st['default_zone']}')"))
+        (ok if st["hardened"] else bad)("Firewall: " + firewall.summary(st))
     se = run(["getenforce"], timeout=5).stdout.strip()
     if se:
         (ok if se == "Enforcing" else bad)(f"SELinux (system protection): {se}")

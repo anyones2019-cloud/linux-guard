@@ -2,7 +2,8 @@
 
 Linux Guard is a small desktop program for scanning for malware on Linux. It puts a window
 and a few command line tools around the ClamAV scanner, watches your Downloads folder, checks
-attachments in mail stored on your computer, and can switch firewalld to a stricter setting.
+attachments in mail stored on your computer, and can switch the firewall (firewalld or ufw) to a
+stricter setting.
 
 It is one AppImage. Nothing has to be installed with a package manager, so it works on
 immutable systems such as Fedora Kinoite and Bazzite. I wrote it for my own laptop (Fedora
@@ -25,8 +26,9 @@ authors. ClamAV is a trademark of Cisco.
 - Checks email attachments in Thunderbird, KMail and Evolution mail folders.
 - Moves detected files to a locked quarantine, cleans zip/tar archives and emails where it can,
   and stops running copies of a detected program (your own processes only).
-- Can harden the firewall by switching firewalld to a "linux-guard" zone that drops uninvited
-  incoming traffic. This needs your password and can be undone.
+- Can harden the firewall: firewalld gets a "linux-guard" zone that drops uninvited incoming
+  traffic; ufw is set to deny incoming and allow outgoing. This needs your password once and
+  can be undone. Reading the firewall status never asks for a password.
 
 It only reads files while scanning. Clean files are never changed, moved or re-saved.
 
@@ -58,9 +60,11 @@ chmod +x Linux-Guard-x86_64.AppImage
 ./Linux-Guard-x86_64.AppImage install
 ```
 
-`install` copies the file to `~/Applications`, adds a menu entry and turns on the update timer
-and the USB/disc scan (and the scheduled scan, if you have set one).
-After that, open "Linux Guard" from the application menu.
+`install` copies the file to `~/Applications`, adds a menu entry and a `linux-guard` command in
+`~/.local/bin` (so rofi, wofi and dmenu find it too), and turns on the update timer and the
+USB/disc scan (and the scheduled scan, if you have set one). On GNOME and XFCE the desktop
+shortcut is marked as trusted, so it starts without "Allow Launching".
+After that, open "Linux Guard" from the application menu, or type `linux-guard`.
 
 The first scan downloads the virus signatures (a few hundred MB), so it needs an internet
 connection once. Nothing is bundled in the AppImage. The window opens and works offline; it
@@ -94,8 +98,10 @@ in a terminal: `Linux-Guard-x86_64.AppImage uninstall`). It:
 
 - stops and removes the Downloads watch and the update timer,
 - removes the menu entry and desktop icon,
-- puts firewalld back to the default zone it had before and deletes the "linux-guard" zone
-  (asks for your password; if that fails it prints the commands to run yourself).
+- removes the `linux-guard` command from `~/.local/bin`,
+- puts the firewall back: firewalld gets its previous default zone and the "linux-guard" zone is
+  deleted; ufw gets its previous defaults (asks for your password; if that fails it prints the
+  commands to run yourself).
 
 Options for the terminal command:
 
@@ -204,7 +210,25 @@ runs `update --auto` every 6 hours; it follows the same rules.
 
 ## Firewall
 
-`firewall harden` asks for your password (pkexec, or sudo in a terminal) and then:
+Linux Guard works with firewalld (Fedora, openSUSE) and ufw (Ubuntu, Debian, Mint, Arch,
+CachyOS). If a system has neither, the status says so and shows the command that installs one
+(for example `sudo apt install ufw`).
+
+`firewall status`, `status` and the window only read: `systemctl is-active`, ufw's own files
+(`/etc/ufw/ufw.conf`, `/etc/default/ufw`) and unprivileged `firewall-cmd` queries. Before asking
+firewalld anything, Linux Guard checks quietly with `pkcheck` that polkit would not want a
+password; if it would (for example under i3 or Sway), the status says "firewalld running (details
+need admin)" instead of showing a password window.
+
+`firewall harden` and `firewall undo` ask for your password once (one pkexec window, or sudo in
+a terminal) and do all their steps in one go. If the desktop has no polkit agent, you are told
+which command to run in a terminal instead.
+
+**ufw:** `ufw default deny incoming`, `ufw default allow outgoing`, `ufw enable`. The previous
+defaults and on/off state are saved and `firewall undo` puts them back. If ufw is already active
+and hardened (you set it up yourself), Linux Guard says so and changes nothing.
+
+**firewalld:** `firewall harden`
 
 - creates a `linux-guard` zone with target DROP;
 - keeps dhcpv6-client and mdns, and KDE Connect if `~/.config/kdeconnect` exists;
@@ -235,7 +259,7 @@ tests that a few common hosts can still be reached.
 - For the window: a Wayland or X11 session. Wayland is used when available. The window always
   uses Qt's Fusion style and follows your dark or light setting, whatever Qt theme tools
   (Kvantum, qt5ct, qt6ct, Breeze, Adwaita) the desktop uses, so it looks the same everywhere.
-- Optional: firewalld and polkit (`pkexec`) for the firewall step; systemd user services for
+- Optional: firewalld or ufw, and polkit (`pkexec`), for the firewall step; systemd user services for
   the Downloads watch, the update timer, the scheduled scan and the USB/disc scan.
 - About 1 GB of RAM while scanning (ClamAV loads its signatures each time, 10 to 20 seconds).
 

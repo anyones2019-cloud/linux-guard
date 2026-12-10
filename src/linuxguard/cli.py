@@ -317,6 +317,10 @@ def cmd_firewall(action, steam_lan=None):
         say("Checking that games and stores can still be reached:")
         return 0 if firewall.check_outbound(say) else 1
     if action == "harden":
+        st = firewall.status()
+        if st.get("backend") == "ufw" and st.get("hardened") and not firewall.undo_possible(st):
+            say("ufw is already active and hardened (" + (st.get("ufw") or {}).get("defaults", "") + "). Nothing to do.")
+            return 0
         ok, msg = firewall.harden(steam_lan=steam_lan, out=say)
         say(msg)
         if ok:
@@ -417,9 +421,7 @@ def status_lines():
                                          f" - {' and '.join(kinds)}, {cfg.get('media_scan_type')} scan") if kinds else "OFF"))
     L.append("  Master password  : " + ("set" if lock.is_set() else "not set"))
     st = firewall.status()
-    L.append("  Firewall         : " + ("HARDENED" if st.get("hardened") else
-                                       ("not running!" if st["available"] and not st["running"] else
-                                        f"standard (zone {st.get('default_zone')})")))
+    L.append("  Firewall         : " + firewall.summary(st))
     items = quarantine.list_items()
     L.append(f"  Quarantine       : {len(items)} item(s); auto-delete: {delete_label(cfg['auto_delete_days'])}")
     L.append(f"  YARA matches     : {'quarantined' if cfg['yara_action'] == 'quarantine' else 'warning only'}"
@@ -900,7 +902,7 @@ def cmd_report_bug(no_browser=False):
     return 0
 
 
-def cmd_gui_check(seconds=3.0, screenshot=None):
+def cmd_gui_check(seconds=3.0, screenshot=None, size=None):
     """Open the window, let it run for a few seconds, close it. Used by the distro smoke tests to
     prove the GUI starts (offscreen, X11 or Wayland). Exit code 0 = the window was shown."""
     from . import qtlibs
@@ -915,9 +917,13 @@ def cmd_gui_check(seconds=3.0, screenshot=None):
         say(f"GUI CHECK FAILED: Qt could not be loaded ({e})")
         return 1
     theme = gui.setup_qt_env()
-    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app = gui.make_app()
     dark = gui.apply_palette(app)
     w = gui.Main()
+    if size:
+        wd, ht = (int(x) for x in str(size).lower().split("x"))
+        w.setMinimumSize(1, 1)                 # like a tiling window manager that ignores the minimum
+        w.resize(wd, ht)
     w.show()
     QTimer.singleShot(int(seconds * 1000), app.quit)
     app.exec()
@@ -929,7 +935,8 @@ def cmd_gui_check(seconds=3.0, screenshot=None):
         if wk and wk.isRunning():
             wk.wait(15000)
     say(f"GUI CHECK {'OK' if shown else 'FAILED'}: platform={app.platformName()}; style={app.style().name()}; "
-        f"theme={theme or 'none'}; colours={'dark' if dark else 'light'}"
+        f"theme={theme or 'none'}; colours={'dark' if dark else 'light'}; "
+        f"icon={'ok' if not app.windowIcon().isNull() else 'MISSING'}; size={w.width()}x{w.height()}"
         f"; fallback libraries used: {', '.join(bundled) or ('none (system has them)' if libs else 'no fallback folder')}"
         + (f"; not available: {', '.join(missing)}" if missing else ""))
     return 0 if shown else 1
@@ -1014,6 +1021,7 @@ def main(argv=None):
     lk.add_argument("action", nargs="?", default="status", choices=["status", "set", "change", "off", "reset"])
     gc = sub.add_parser("gui-check", help="start the window for a few seconds and report (for testing)")
     gc.add_argument("--seconds", type=float, default=3.0)
+    gc.add_argument("--size", help="window size WIDTHxHEIGHT, e.g. 1024x544 (checks the layout of a small window)")
     gc.add_argument("--screenshot", metavar="FILE.png")
     rb = sub.add_parser("report-bug", help="open the bug report form and print the details to paste into it")
     rb.add_argument("--no-browser", action="store_true", help="only print, don't open the web page")
@@ -1052,7 +1060,7 @@ def main(argv=None):
         if c == "lock":
             return cmd_lock(a.action)
         if c == "gui-check":
-            return cmd_gui_check(a.seconds, a.screenshot)
+            return cmd_gui_check(a.seconds, a.screenshot, a.size)
         if c == "report-bug":
             return cmd_report_bug(a.no_browser)
         if c == "email":

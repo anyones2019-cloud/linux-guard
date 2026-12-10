@@ -206,17 +206,25 @@ class Main(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}")
-        icon = os.environ.get("LG_ICON")
-        if icon and os.path.exists(icon):
-            self.setWindowIcon(QIcon(icon))
+        icon = app_qicon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(1040, 760)
         self.worker = None
         self.status_worker = None
         self.state = {}
         self._unlocked_until = 0.0
 
+        # Everything sits in a scroll area: a tiling window manager (i3, Sway, Hyprland) or a small screen at
+        # scale 2 may give the window less room than it needs, and Qt would then draw the parts on top of
+        # each other (blank buttons, the tabs over the button grid). Now a scroll bar appears instead.
         root = QWidget()
-        self.setCentralWidget(root)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(root)
+        self.setCentralWidget(scroll)
+        self.setMinimumSize(640, 420)
         v = QVBoxLayout(root)
 
         head = QHBoxLayout()
@@ -257,6 +265,7 @@ class Main(QMainWindow):
         self.action_buttons = btns
 
         self.tabs = QTabWidget()
+        self.tabs.setMinimumHeight(260)
         v.addWidget(self.tabs, 1)
         self._build_scan_tab()
         self._build_quarantine_tab()
@@ -309,8 +318,10 @@ class Main(QMainWindow):
     def _build_quarantine_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("Files here are locked and scrambled so they can't run. Restore only if you are sure "
-                             "it was a false alarm. Items are deleted automatically when their time is up."))
+        qlab = QLabel("Files here are locked and scrambled so they can't run. Restore only if you are sure "
+                      "it was a false alarm. Items are deleted automatically when their time is up.")
+        qlab.setWordWrap(True)                         # (unwrapped it made the whole window 900 px wide)
+        lay.addWidget(qlab)
         self.qtable = table(["When", "Threat", "Status", "Deleted", "Original location", "id"])
         self.qtable.setColumnHidden(5, True)
         lay.addWidget(self.qtable, 1)
@@ -768,12 +779,22 @@ class Main(QMainWindow):
                                    f.threat, "ClamAV", f.action], RED) for f in self._last_mail])
 
     def on_firewall(self):
-        hardened = self.state.get("fw", {}).get("hardened")
+        fw = self.state.get("fw", {})
+        if not fw.get("available"):
+            QMessageBox.information(self, APP_NAME, "No firewall program (firewalld or ufw) is installed.\n\n"
+                                    "Install one in a terminal, then come back:\n    " +
+                                    (fw.get("install_hint") or firewall.install_hint()))
+            return
+        hardened = firewall.undo_possible(fw)
+        if fw.get("hardened") and not hardened:
+            QMessageBox.information(self, APP_NAME, "ufw is already active and hardened: uninvited incoming "
+                                    "connections are denied and outgoing traffic is allowed. Nothing to do.")
+            return
         if hardened:
-            q = "Put the firewall back to how it was before? (asks for your password)"
+            q = "Put the firewall back to how it was before? (one password window)"
         else:
             q = ("Harden the firewall? Uninvited incoming connections will be dropped; web, Steam and games keep "
-                 "working. A password window will appear.")
+                 "working. One password window will appear.")
         if hardened and not self.unlock("firewall-undo"):
             return
         if QMessageBox.question(self, APP_NAME, q) == QMessageBox.Yes:
@@ -975,15 +996,29 @@ class Main(QMainWindow):
                          ("\nMaster password: set" if st.get("locked") else ""))
         self.b_watch.setText("Downloads watch: ON (turn off)" if st["watch"] else "Downloads watch: OFF (turn on)")
         fw = st["fw"]
+        be = fw.get("backend")
         if not fw.get("available"):
-            self.c_fw.set("Not found", GREY, "firewalld is not installed")
+            self.c_fw.set("Not installed", GREY, "No firewall program found. Install one:\n" +
+                          (fw.get("install_hint") or firewall.install_hint()))
+        elif be == "ufw":
+            u = fw.get("ufw") or {}
+            if not fw.get("running"):
+                self.c_fw.set("ufw off", RED, "ufw is installed but switched off - press 'Harden firewall'")
+            elif fw.get("hardened"):
+                self.c_fw.set("Hardened", GREEN, "ufw active and hardened\n" + u.get("defaults", ""))
+            else:
+                self.c_fw.set("Standard", ORANGE, "ufw active, not hardened\n" + u.get("defaults", ""))
         elif not fw.get("running"):
-            self.c_fw.set("Not running", RED, "Press 'Harden firewall'")
+            self.c_fw.set("Not running", RED, "firewalld is not running - press 'Harden firewall'")
+        elif fw.get("need_admin"):
+            self.c_fw.set("Hardened" if fw.get("hardened") else "Running", GREEN,
+                          "firewalld running (details need admin)")
         elif fw.get("hardened"):
             self.c_fw.set("Hardened", GREEN, "Uninvited incoming traffic is dropped")
         else:
-            self.c_fw.set("Standard", ORANGE, f"Zone '{fw.get('default_zone')}' - press 'Harden firewall'")
-        self.b_fw.setText("Undo firewall hardening" if fw.get("hardened") else "Harden firewall")
+            self.c_fw.set("Standard", ORANGE, f"firewalld zone '{fw.get('default_zone')}' - press 'Harden firewall'")
+        self.b_fw.setText("Undo firewall hardening" if firewall.undo_possible(fw) else
+                          "Firewall already hardened" if fw.get("hardened") else "Harden firewall")
         n = st["quarantine"]
         self.c_q.set(f"{n} item{'s' if n != 1 else ''}", GREEN if n == 0 else ORANGE,
                      "Can't-cure threats deleted: " + delete_label(st["cfg"]["auto_delete_days"]).lower())
@@ -1020,6 +1055,33 @@ class Main(QMainWindow):
         QTimer.singleShot(1500, self.ask_startup)
 
 
+def app_qicon():
+    """The penguin as a QIcon with every size the AppImage carries (LG_ICON_DIR/<size>/apps/APP_ID.png),
+    so X11 window managers get _NET_WM_ICON and Wayland docks a sharp picture. Falls back to the user's
+    installed icon, the icon theme (QIcon.fromTheme(APP_ID)) and the single LG_ICON file."""
+    icon = QIcon()
+    dirs = [os.environ.get("LG_ICON_DIR"), str(HOME / ".local/share/icons/hicolor"),
+            str(Path(__file__).resolve().parents[2] / "packaging" / "icons")]
+    for base in dirs:
+        if not base or not os.path.isdir(base):
+            continue
+        for f in sorted(Path(base).glob(f"*/apps/{desktop.APP_ID}.png")) + sorted(Path(base).glob("linux-guard-*.png")):
+            try:
+                real = str(f.resolve())
+            except OSError:
+                continue
+            if os.path.isfile(real):
+                icon.addFile(real)
+        if not icon.isNull():
+            return icon
+    icon = QIcon.fromTheme(desktop.APP_ID)
+    if icon.isNull():
+        f = os.environ.get("LG_ICON")
+        if f and os.path.exists(f):
+            icon = QIcon(str(Path(f).resolve()))
+    return icon
+
+
 def shipped_platform_themes():
     """Platform theme plugins that came with our Qt (e.g. {'xdgdesktopportal', 'gtk3'})."""
     import PySide6
@@ -1039,26 +1101,31 @@ def _have_system_lib(name):
         return False
 
 
+PORTAL = "org.freedesktop.portal.Desktop"
+
+
 def portal_available():
-    """True if the desktop portal is on the session bus (or can be started). Without it the
-    xdgdesktopportal theme only prints warnings, so it is not used then."""
+    """True only if the desktop portal really answers on the session bus. Being listed as 'activatable' is
+    not enough (i3, Sway and minimal systems list it but it fails to start, and Qt then prints qt.qpa portal
+    warnings). The portal's Settings 'version' property is read; that also starts a portal that can start."""
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not os.path.exists(f"/run/user/{os.getuid()}/bus"):
         return False
     import shutil
-    name = "org.freedesktop.portal.Desktop"
     if shutil.which("gdbus"):
-        base = ["gdbus", "call", "--session", "--timeout", "2", "--dest", "org.freedesktop.DBus",
-                "--object-path", "/org/freedesktop/DBus", "--method"]
-        return ("true" in _run_quiet(base + ["org.freedesktop.DBus.NameHasOwner", name]) or
-                name in _run_quiet(base + ["org.freedesktop.DBus.ListActivatableNames"]))
+        out = _run_quiet(["gdbus", "call", "--session", "--timeout", "4", "--dest", PORTAL,
+                          "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                          "org.freedesktop.DBus.Properties.Get", "org.freedesktop.portal.Settings", "version"], 6)
+        return "uint32" in out
     if shutil.which("dbus-send"):
-        base = ["dbus-send", "--session", "--print-reply", "--reply-timeout=2000", "--dest=org.freedesktop.DBus",
-                "/org/freedesktop/DBus"]
-        return ("boolean true" in _run_quiet(base + ["org.freedesktop.DBus.NameHasOwner", f"string:{name}"]) or
-                name in _run_quiet(base + ["org.freedesktop.DBus.ListActivatableNames"]))
+        out = _run_quiet(["dbus-send", "--session", "--print-reply", "--reply-timeout=4000", f"--dest={PORTAL}",
+                          "/org/freedesktop/portal/desktop", "org.freedesktop.DBus.Properties.Get",
+                          "string:org.freedesktop.portal.Settings", "string:version"], 6)
+        return "uint32" in out
     if shutil.which("busctl"):
-        return name in _run_quiet(["busctl", "--user", "list", "--acquired", "--activatable", "--no-pager"])
-    return True                                        # can't ask; a normal desktop has one
+        out = _run_quiet(["busctl", "--user", "--timeout=4", "get-property", PORTAL, "/org/freedesktop/portal/desktop",
+                          "org.freedesktop.portal.Settings", "version"], 6)
+        return out.strip().startswith("u ")
+    return False                                       # can't ask: don't risk the warnings
 
 
 def choose_platform_theme(wanted, shipped, desktop="", have_gtk3=None, portal=None):
@@ -1066,6 +1133,8 @@ def choose_platform_theme(wanted, shipped, desktop="", have_gtk3=None, portal=No
     GTK 3 is installed; everything else (kvantum, qt5ct, qt6ct, kde, gnome, breeze...) becomes
     xdgdesktopportal, or nothing if that is missing too. Never a name Qt can't load."""
     wanted = (wanted or "").strip().lower()
+    if wanted == "xdgdesktopportal" and not (portal if portal is not None else portal_available()):
+        wanted = ""                                    # the portal does not answer: it would only print warnings
     if wanted in shipped and (wanted != "gtk3" or (have_gtk3 if have_gtk3 is not None
                                                   else _have_system_lib("libgtk-3.so.0"))):
         return wanted
@@ -1083,7 +1152,8 @@ def setup_qt_env():
     os.environ.pop("QT_STYLE_OVERRIDE", None)          # we always use Fusion; avoids "invalid style override"
     theme = choose_platform_theme(orig_theme, shipped_platform_themes(), os.environ.get("XDG_CURRENT_DESKTOP", ""))
     rules = os.environ.get("QT_LOGGING_RULES", "")
-    quiet = "qt.qpa.theme.gnome.warning=false;qt.qpa.theme.dbus.warning=false"
+    quiet = ("qt.qpa.theme.gnome.warning=false;qt.qpa.theme.dbus.warning=false;qt.qpa.services.warning=false;"
+             "qt.qpa.portalfiletransfer.warning=false")
     os.environ["QT_LOGGING_RULES"] = f"{rules};{quiet}" if rules else quiet
     if theme:
         os.environ["QT_QPA_PLATFORMTHEME"] = theme
@@ -1092,10 +1162,10 @@ def setup_qt_env():
     return theme
 
 
-def _run_quiet(cmd):
+def _run_quiet(cmd, timeout=3):
     import subprocess
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -1163,14 +1233,25 @@ def apply_palette(app):
     return True
 
 
-def main():
-    setup_qt_env()
-    QGuiApplication.setDesktopFileName(desktop.APP_ID)   # Wayland app id -> taskbar icon (matches the .desktop file name)
-    app = QApplication(sys.argv[:1])
+def make_app():
+    """QApplication with our name, Wayland app id (= desktop file name, so the dock finds the icon) and the
+    penguin window icon (every window and dialog; _NET_WM_ICON on X11)."""
+    QGuiApplication.setDesktopFileName(desktop.APP_ID)
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    QGuiApplication.setDesktopFileName(desktop.APP_ID)
     app.setApplicationName("linux-guard")
     app.setApplicationDisplayName(APP_NAME)
     if not QIcon.themeName():
         QIcon.setThemeName("breeze")
+    icon = app_qicon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
+    return app
+
+
+def main():
+    setup_qt_env()
+    app = make_app()
     apply_palette(app)
     try:                                               # follow a dark/light switch while the window is open
         app.styleHints().colorSchemeChanged.connect(lambda *_a: apply_palette(app))

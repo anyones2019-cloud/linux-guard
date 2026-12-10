@@ -50,6 +50,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.6" date="2026-12-10">
+      <description>
+        <p>Firewall support for ufw (Ubuntu, Debian, Arch, CachyOS) next to firewalld. Reading the firewall
+        status never asks for a password any more; Harden and Undo ask once. The window icon, notification
+        icon and small-window layout are fixed, a disc is announced only once, and install adds a
+        linux-guard command for app launchers.</p>
+      </description>
+    </release>
     <release version="1.0.5" date="2026-12-09">
       <description>
         <p>Scheduled scans (daily, weekly, monthly or yearly, quick or full), automatic scans of USB drives,
