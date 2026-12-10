@@ -99,6 +99,25 @@ if command -v xvfb-run >/dev/null 2>&1; then
 else
   res gui-xcb SKIP "xvfb-run not available"
 fi
+# --- 4b. (1.0.6) the window icon is set, and a small window (tiling window manager, scale 2) works
+case "$L" in *"icon=ok"*) res gui-icon PASS "window icon set" ;;
+  *"GUI CHECK OK"*) res gui-icon FAIL "window icon missing: ${L#GUI CHECK OK: }" ;;
+  *) res gui-icon SKIP "window did not open" ;; esac
+for sz in 800x500 1024x544; do
+  OUT=$(QT_QPA_PLATFORM=offscreen timeout 120 "$R" gui-check --seconds 2 --size $sz \
+        --screenshot "${LG_SHOTS:-/tmp/lg-shots}/${LG_SMOKE_NAME:-$ID}-small-$sz.png" 2>&1)
+  L2=$(echo "$OUT" | grep "GUI CHECK" | tail -1)
+  case "$L2" in *"GUI CHECK OK"*"size=$sz"*) res "gui-small-$sz" PASS "scrolls instead of overlapping" ;;
+    *) res "gui-small-$sz" FAIL "$(echo "${L2:-$OUT}" | tail -1)" ;; esac
+done
+# --- 4c. (1.0.6) firewall status: never a password prompt, never "zone None"
+OUT=$(timeout 60 "$R" firewall status 2>&1 </dev/null); rc=$?
+if [ $rc = 0 ] && ! echo "$OUT" | grep -qE "zone None|Authorization failed|polkit"; then
+  res firewall-status PASS "$(echo "$OUT" | head -1)"
+else res firewall-status FAIL "exit $rc: $(echo "$OUT" | head -2 | tr '\n' ' ')"; fi
+OUT=$(timeout 60 "$R" status 2>&1 </dev/null)
+if echo "$OUT" | grep -q "zone None"; then res status-firewall-line FAIL "$(echo "$OUT" | grep Firewall)"
+else res status-firewall-line PASS "$(echo "$OUT" | grep Firewall | sed 's/^ *//')"; fi
 # --- 5. desktop themes: style / platform-theme names the AppImage does not ship must fall back to
 # Fusion quietly (no "invalid style override", no failed plugin loads); dark preference is followed.
 SHOTS=${LG_SHOTS:-/tmp/lg-shots}; mkdir -p "$SHOTS" 2>/dev/null || SHOTS=/tmp/lg-shots

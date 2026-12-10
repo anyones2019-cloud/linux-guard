@@ -29,6 +29,7 @@ SHOTS=${LG_SMOKE_SHOTS:-$LOGS/shots}; mkdir -p "$SHOTS"   # window screenshots, 
 ALL="ubuntu-22.04|ubuntu/jammy|docker.io/library/ubuntu:22.04
 ubuntu-24.04|ubuntu/noble|docker.io/library/ubuntu:24.04
 debian-12|debian/bookworm|docker.io/library/debian:12
+debian-13|debian/trixie|docker.io/library/debian:13
 fedora-latest|fedora/|registry.fedoraproject.org/fedora:latest
 arch|archlinux/current|docker.io/library/archlinux:latest
 opensuse-tumbleweed|opensuse/tumbleweed|registry.opensuse.org/opensuse/tumbleweed:latest
