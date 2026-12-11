@@ -38,8 +38,11 @@ DEFAULTS = {
     "update_before_scan": True,   # refresh signatures before a scan (skipped if recent / offline)
     "update_interval_min": 60,    # ...but not if the last good update is younger than this
     "scan_exclude": ["~/.cache", "~/.local/share/Steam/steamapps", "~/.steam/steam/steamapps"],
-    "schedule": "off",            # scheduled scan: off | daily | weekly | monthly | yearly
-    "schedule_type": "quick",     # quick | full
+    "schedule": "off",            # scheduled QUICK scan: off | daily | weekly | monthly | yearly
+    "schedule_type": "quick",     # (old, kept for compatibility; the schedule above is the quick one)
+    "schedule_full": "off",       # scheduled FULL scan: off | daily | weekly | monthly | yearly
+    "schedule_full_time": "12:30",
+    "schedule_full_weekday": "Mon",
     "schedule_time": "12:30",     # HH:MM, local time (a laptop that was off catches up when it starts)
     "schedule_weekday": "Mon",    # weekly scans run on this day
     "media_usb": True,            # scan USB drives (USB-A and USB-C sticks, card readers) when they are mounted
@@ -49,12 +52,35 @@ DEFAULTS = {
     "update_check": True,         # about once a day, ask GitHub if a newer Linux Guard is out (never installs by itself)
     "tray_minimize": True,        # closing the window keeps Linux Guard in the system tray (when there is a tray)
     "tray_autostart": True,       # start the tray icon at login (XDG autostart entry, added by install)
+    "appearance": "system",       # window colours: system (follow the desktop) | light | dark
+    "accent": "system",           # accent colour: system (desktop's) | blue, teal, ... | neon-pink, neon-cyan | #rrggbb
 }                                # (scan_exclude only applies to the 'full' scan of your home folder)
 INT_KEYS = {"auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
 BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password",
              "update_check", "tray_minimize", "tray_autostart")
 SCHEDULES = ("off", "daily", "weekly", "monthly", "yearly")
+# Donations: switched OFF until there are accounts. Fill in the URLs (e.g. "https://ko-fi.com/<name>",
+# "https://github.com/sponsors/<name>") and the "Donate" button and tray item appear. Empty = hidden.
+DONATE_URLS = {
+    "ko-fi": "",
+    "github-sponsors": "",
+}
+DONATE_LABELS = {"ko-fi": "Ko-fi", "github-sponsors": "GitHub Sponsors"}
+
+
+def donate_links():
+    """[(label, url)] of the donation pages that are filled in (empty list = no Donate button)."""
+    out = []
+    for k, url in DONATE_URLS.items():
+        url = (url or "").strip()
+        if url.startswith("https://"):
+            out.append((DONATE_LABELS.get(k, k), url))
+    return out
+
+
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_ACCENTS = ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
+            "neon-pink", "neon-cyan", "neon-green")
 LOG_MAX = 5 * 1024 * 1024
 DELETE_CHOICES = [(0, "Immediately"), (1, "After 1 day"), (7, "After 7 days"),
                   (30, "After 30 days"), (-1, "Never (I'll decide)")]
@@ -92,15 +118,42 @@ def load_config():
         cfg["yara_action"] = "warn"
     if cfg["email_client"] not in ("auto", "thunderbird", "kmail", "evolution", "none"):
         cfg["email_client"] = "auto"
-    if cfg["schedule"] not in SCHEDULES:
+    # migration: before 1.0.7 there was one schedule with a type; a "full" one becomes the full schedule
+    if cfg.get("schedule_type") == "full" and cfg.get("schedule", "off") != "off" and cfg.get("schedule_full", "off") == "off":
+        cfg["schedule_full"] = cfg["schedule"]
+        cfg["schedule_full_time"] = cfg.get("schedule_time", "12:30")
+        cfg["schedule_full_weekday"] = cfg.get("schedule_weekday", "Mon")
         cfg["schedule"] = "off"
+    cfg["schedule_type"] = "quick"
+    for k in ("schedule", "schedule_full"):
+        if cfg.get(k) not in SCHEDULES:
+            cfg[k] = "off"
     for k in ("schedule_type", "media_scan_type"):
         if cfg[k] not in ("quick", "full"):
             cfg[k] = "quick"
-    if not valid_time(cfg["schedule_time"]):
-        cfg["schedule_time"] = DEFAULTS["schedule_time"]
-    if cfg["schedule_weekday"] not in WEEKDAYS:
-        cfg["schedule_weekday"] = "Mon"
+    for k in ("schedule_time", "schedule_full_time"):
+        if not valid_time(cfg.get(k)):
+            cfg[k] = DEFAULTS[k]
+    if str(cfg.get("appearance", "system")).lower() not in ("system", "light", "dark"):
+        cfg["appearance"] = "system"
+    acc = str(cfg.get("accent", "system")).lower()
+    if acc != "system" and acc not in _ACCENTS and not re.fullmatch(r"#[0-9a-f]{6}", acc):
+        cfg["accent"] = "system"
+    for k in ("schedule_monthday", "schedule_full_monthday"):
+        try:
+            cfg[k] = min(28, max(1, int(cfg.get(k, 1))))
+        except (TypeError, ValueError):
+            cfg[k] = 1
+    for k in ("schedule_date", "schedule_full_date"):
+        m = re.fullmatch(r"(\d{1,2})-(\d{1,2})", str(cfg.get(k, "")))
+        ok = False
+        if m:
+            mo, dd = int(m.group(1)), int(m.group(2))
+            ok = 1 <= mo <= 12 and 1 <= dd <= 28
+        cfg[k] = f"{int(m.group(1)):02d}-{int(m.group(2)):02d}" if ok else "01-01"
+    for k in ("schedule_weekday", "schedule_full_weekday"):
+        if cfg.get(k) not in WEEKDAYS:
+            cfg[k] = "Mon"
     return cfg
 
 

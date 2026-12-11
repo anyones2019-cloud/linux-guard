@@ -874,9 +874,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.7")
+        self.assertEqual(linuxguard.__version__, "1.0.8")
         lines = cli.status_lines()
-        self.assertIn("1.0.7", lines[0])
+        self.assertIn("1.0.8", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1372,11 +1372,12 @@ class T93Schedule(_UnitMock, unittest.TestCase):
         rc, out = quiet(cli.main, ["schedule", "weekly", "--type", "full", "--time", "19:00", "--day", "sun"])
         self.assertEqual(rc, 0, out)
         c = common.load_config()
-        self.assertEqual((c["schedule"], c["schedule_type"], c["schedule_time"], c["schedule_weekday"]),
-                         ("weekly", "full", "19:00", "Sun"))
-        self.assertIn("OnCalendar=Sun *-*-* 19:00:00", (watch.UNIT_DIR / watch.SCAN_TIMER).read_text())
-        self.assertIn(("enable", watch.SCAN_TIMER), self.calls)
-        self.assertIn(("restart", watch.SCAN_TIMER), self.calls)
+        # 1.0.8: --type full sets the separate full-scan schedule (its own timer)
+        self.assertEqual((c["schedule"], c["schedule_full"], c["schedule_full_time"], c["schedule_full_weekday"]),
+                         ("off", "weekly", "19:00", "Sun"))
+        self.assertIn("OnCalendar=Sun *-*-* 19:00:00", (watch.UNIT_DIR / watch.SCAN_FULL_TIMER).read_text())
+        self.assertIn(("enable", watch.SCAN_FULL_TIMER), self.calls)
+        self.assertIn(("restart", watch.SCAN_FULL_TIMER), self.calls)
         rc, out = quiet(cli.main, ["schedule", "off"])
         self.assertEqual(rc, 0, out)
         self.assertIn(("disable", "--now", watch.SCAN_TIMER), self.calls)
@@ -1753,7 +1754,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.7", txt)
+        self.assertIn("Linux Guard 1.0.8", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -1842,8 +1843,9 @@ class T99GuiNew(unittest.TestCase):
             app.processEvents()
             time.sleep(0.05)
         new = w.settings_from_widgets(common.load_config())
-        self.assertEqual((new["schedule"], new["schedule_type"], new["schedule_time"], new["schedule_weekday"]),
-                         ("weekly", "full", "06:45", "Fri"))
+        # 1.0.8: an old "full" schedule moves to the separate full-scan schedule
+        self.assertEqual((new["schedule"], new["schedule_full"], new["schedule_full_time"], new["schedule_full_weekday"]),
+                         ("off", "weekly", "06:45", "Fri"))
         self.assertFalse(new["media_optical"])
         self.assertTrue(new["media_usb"])
         self.assertIn("Report a bug", w.b_bug.text())
@@ -2373,7 +2375,7 @@ class T105Layout(unittest.TestCase):
         w.close()
 
 
-# ----------------------------------------------------------------------------- 1.0.7
+# ----------------------------------------------------------------------------- 1.0.7/1.0.8
 class T110InstallScript(unittest.TestCase):
     """install.sh: downloads the AppImage and SHA256SUMS, checks them, runs `install`."""
 
@@ -2411,7 +2413,7 @@ class T110InstallScript(unittest.TestCase):
         r, mark = self._run(base)
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(mark.exists())
-        self.assertIn("checksum", r.stderr)
+        self.assertIn("nothing was installed", r.stderr)     # 1.0.8: tries the parts first, there are none here
         shutil.rmtree(base)
 
 
@@ -2457,7 +2459,7 @@ class T112UpdateNotice(unittest.TestCase):
             except OSError:
                 pass
         self.u._checked_this_start = False
-        self.urls, self.api = [], {"tag_name": "v1.0.8", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.8"}
+        self.urls, self.api = [], {"tag_name": "v1.0.9", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.9"}
         self._get = self.u._http_get
         self._notify = self.u.notify
         self.pops = []
@@ -2481,11 +2483,12 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(u.parse_version("1.10.0"), (1, 10, 0))
         self.assertIsNone(u.parse_version("v1.0.8-rc1"))
         self.assertIsNone(u.parse_version("latest"))
+        self.assertTrue(u.is_newer("v1.0.9", "1.0.8"))
         self.assertTrue(u.is_newer("v1.0.8", "1.0.7"))
         self.assertTrue(u.is_newer("v1.10.0", "1.9.9"))
-        self.assertFalse(u.is_newer("v1.0.7", "1.0.7"))
-        self.assertFalse(u.is_newer("v1.0.6", "1.0.7"))
-        self.assertFalse(u.is_newer("junk", "1.0.7"))
+        self.assertFalse(u.is_newer("v1.0.8", "1.0.8"))
+        self.assertFalse(u.is_newer("v1.0.6", "1.0.8"))
+        self.assertFalse(u.is_newer("junk", "1.0.8"))
 
     def test_api_url_has_no_token(self):
         self.assertEqual(self.u.API_URL, "https://api.github.com/repos/anyones2019-cloud/linux-guard/releases/latest")
@@ -2494,15 +2497,15 @@ class T112UpdateNotice(unittest.TestCase):
 
     def test_newer_release_is_found_once_and_notified_once(self):
         a = self.u.check(notify_user=True)
-        self.assertEqual(a["version"], "1.0.8")
-        self.assertEqual(self.pops, ["Linux Guard 1.0.8 is out"])
+        self.assertEqual(a["version"], "1.0.9")
+        self.assertEqual(self.pops, ["Linux Guard 1.0.9 is out"])
         self.u._checked_this_start = False
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
-        self.api = {"tag_name": "v1.0.9"}
+        self.api = {"tag_name": "v1.0.10"}
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
-        self.assertIn("1.0.9", self.pops[1])
+        self.assertIn("1.0.10", self.pops[1])
         self.assertIn("is out", self.u.status_line())
 
     def test_once_a_day_and_once_per_start(self):
@@ -2555,7 +2558,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_status_shows_the_line_and_cli_setting(self):
         self.u.check()
         lines = cli.status_lines()
-        self.assertTrue(any("Update check" in l and "1.0.8 is out" in l for l in lines), lines)
+        self.assertTrue(any("Update check" in l and "1.0.9 is out" in l for l in lines), lines)
         rc, out = quiet(cli.main, ["settings", "update-check", "off"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(common.load_config()["update_check"])
@@ -2577,7 +2580,7 @@ class T112UpdateNotice(unittest.TestCase):
         old = os.environ.get("APPIMAGE")
         os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
         try:
-            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.8", "version": "1.0.8", "url": ""},
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.9", "version": "1.0.9", "url": ""},
                                       download=download, runner=runner, **kw)
         finally:
             if old is None:
@@ -2599,7 +2602,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(ran[0][0][1], "install")
         self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
         self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
-        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.8/") for c in calls))
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.9/") for c in calls))
 
     def test_self_update_bad_checksum_installs_nothing(self):
         download, _ = self._release(sums_ok=False)
@@ -2634,7 +2637,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_self_update_same_version_and_gearlever(self):
-        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.7", "version": "1.0.7", "url": ""})
+        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.8", "version": "1.0.8", "url": ""})
         self.assertTrue(ok)
         self.assertIn("newest", msg)
         old = watch.is_gearlever_managed
@@ -2669,7 +2672,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_self_update_check_option(self):
         rc, out = quiet(cli.main, ["self-update", "--check"])
         self.assertEqual(rc, 0)
-        self.assertIn("1.0.8 is out", out)
+        self.assertIn("1.0.9 is out", out)
 
     def test_verify_download_uses_sha256sum(self):
         d = Path(tempfile.mkdtemp())
@@ -2703,7 +2706,7 @@ class T113Tray(unittest.TestCase):
         old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
         self.assertEqual(tray.tray_state(old)[0], "sigs")
         self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
-        upd = {"version": "1.0.8", "tag": "v1.0.8", "url": ""}
+        upd = {"version": "1.0.9", "tag": "v1.0.9", "url": ""}
         self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
         self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
         threat = dict(fresh, quarantine=2)
@@ -2745,7 +2748,7 @@ class T113Tray(unittest.TestCase):
         self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
         self.assertFalse(t.a_new.isVisible())
         t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
-                  {"version": "1.0.8", "tag": "v1.0.8", "url": ""})
+                  {"version": "1.0.9", "tag": "v1.0.9", "url": ""})
         self.assertTrue(t.a_new.isVisible())
         self.assertIn("Update available", t.a_new.text())
         self.assertIn("ON (turn off)", t.a_watch.text())
@@ -2781,7 +2784,7 @@ class T113Tray(unittest.TestCase):
         self._settle(app, w)
         self.assertFalse(w.banner.isVisible())
         w.show()
-        w.show_update({"version": "1.0.8", "tag": "v1.0.8", "url": ""})
+        w.show_update({"version": "1.0.9", "tag": "v1.0.9", "url": ""})
         self.assertTrue(w.banner.isVisible())
         self.assertIn("1.0.8", w.banner_text.text())
         w.show_update(None)
@@ -2845,6 +2848,241 @@ class T113Tray(unittest.TestCase):
         if "PySide6" in (r.stderr or "") and "No module" in (r.stderr or ""):
             self.skipTest("PySide6 not installed")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class T114ElidedProgress(unittest.TestCase):
+    """1.0.8: the scan-progress text (current file path) must never make the window or its content wider."""
+
+    def _app(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from linuxguard import gui
+        return QApplication.instance() or QApplication([]), gui
+
+    def test_progress_label_never_widens_the_content(self):
+        app, gui = self._app()
+        w = gui.Main()
+        w.resize(1040, 760)
+        w.show()
+        app.processEvents()
+        sa = w.centralWidget()
+        widths, hbars = set(), set()
+        paths = ["/home/david/a.txt",
+                 "/home/david/.steam/steamapps/common/" + "Very Long Folder Name/" * 8 + "file.bin",
+                 "/x", "/" + "q" * 400]
+        for i in range(24):
+            w.on_progress("ClamAV", i * 100, 100000, paths[i % len(paths)])
+            w._flush_progress()
+            app.processEvents()
+            widths.add((w.width(), w.x()))
+            hbars.add(sa.horizontalScrollBar().isVisible())
+        self.assertEqual(len(widths), 1, widths)          # the window itself never changes size
+        self.assertEqual(hbars, {False})                  # and no sideways scroll bar appears
+        self.assertEqual(w.p_label.minimumSizeHint().width(), 0)
+        self.assertFalse(sa.horizontalScrollBar().isVisible())
+        w.timer.stop()
+        w.close()
+
+    def test_long_path_is_elided_in_the_middle_and_tooltip_has_it_all(self):
+        app, gui = self._app()
+        lab = gui.ElidedLabel()
+        lab.resize(300, 20)
+        long_path = "/home/david/" + "deep/" * 40 + "end-of-path.bin"
+        lab.setText("ClamAV: 5 of 9 - " + long_path)
+        app.processEvents()
+        self.assertLess(len(lab.text()), len(lab.fullText()))
+        self.assertIn("\u2026", lab.text())
+        self.assertTrue(lab.text().startswith("ClamAV: 5 of 9 - /home"))
+        self.assertTrue(lab.text().endswith("end-of-path.bin"))
+        self.assertIn(long_path, lab.toolTip())
+
+    def test_progress_updates_are_throttled_but_the_last_one_is_shown(self):
+        app, gui = self._app()
+        w = gui.Main()
+        w._prog_interval = 0.2
+        deadline = time.time() + 30                            # let the "Getting ready" task finish first
+        while w.worker and w.worker.isRunning() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+        w._prog_shown = time.monotonic()
+        for i in range(50):
+            w.on_progress("ClamAV", i, 100, f"/f/{i}")
+        self.assertNotIn("/f/49", w.p_label.fullText())        # not every update is drawn
+        deadline = time.time() + 2
+        while "/f/49" not in w.p_label.fullText() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        self.assertIn("/f/49", w.p_label.fullText())
+        w.timer.stop()
+        w.close()
+
+
+class T115Theme(unittest.TestCase):
+    """1.0.8: follow the desktop's light/dark mode, theme colours and accent."""
+
+    def setUp(self):
+        from linuxguard import theme
+        self.theme = theme
+        self.env = dict(os.environ)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.old_home = theme.HOME
+        theme.HOME = self.tmp
+        os.environ["HOME"] = str(self.tmp)
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / ".config")
+        for k in ("LG_DARK", "GTK_THEME", "DBUS_SESSION_BUS_ADDRESS"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        self.theme.HOME = self.old_home
+        os.environ.clear()
+        os.environ.update(self.env)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _gtk_theme(self, name, bg, fg, accent, base=None):
+        d = self.tmp / ".themes" / name / "gtk-3.0"
+        d.mkdir(parents=True)
+        (d / "gtk.css").write_text(
+            f"@define-color theme_bg_color {bg};\n@define-color theme_fg_color {fg};\n"
+            f"@define-color theme_base_color {base or bg};\n@define-color theme_selected_bg_color {accent};\n")
+
+    def test_contrast_maths(self):
+        t = self.theme
+        self.assertAlmostEqual(t.contrast((0, 0, 0), (255, 255, 255)), 21.0, places=1)
+        self.assertAlmostEqual(t.contrast((119, 119, 119), (255, 255, 255)), 4.48, places=1)
+        fixed = t.readable((46, 157, 79), (255, 255, 255))          # the old green on white
+        self.assertGreaterEqual(t.contrast(fixed, (255, 255, 255)), 4.5)
+
+    def test_gtk_theme_colours_and_dark_detection(self):
+        t = self.theme
+        self._gtk_theme("Dracula", "#282a36", "#f8f8f2", "#bd93f9", "#21222c")
+        os.environ["GTK_THEME"] = "Dracula"
+        th = t.detect(cfg={"appearance": "system", "accent": "system"})
+        self.assertTrue(th.dark)
+        self.assertEqual(t.hexc(th.bg), "#282a36")
+        self.assertEqual(t.hexc(th.accent), "#bd93f9")
+        self._gtk_theme("Mint-Y-Aqua", "#fafafa", "#3c3c3c", "#6cabcd")
+        os.environ["GTK_THEME"] = "Mint-Y-Aqua"
+        th = t.detect(cfg={"appearance": "system", "accent": "system"})
+        self.assertFalse(th.dark)
+        self.assertEqual(t.hexc(th.accent), "#6cabcd")
+
+    def test_settings_ini_and_xsettingsd_and_kdeglobals(self):
+        t = self.theme
+        d = self.tmp / ".config" / "gtk-3.0"
+        d.mkdir(parents=True)
+        (d / "settings.ini").write_text("[Settings]\ngtk-theme-name=Nord\n")
+        self.assertEqual(t.gtk_theme_name()[0], "Nord")
+        (d / "settings.ini").unlink()
+        x = self.tmp / ".config" / "xsettingsd"
+        x.mkdir(parents=True)
+        (x / "xsettingsd.conf").write_text('Net/ThemeName "Dracula"\n')
+        self.assertEqual(t.gtk_theme_name(), ("Dracula", "xsettingsd"))
+        (x / "xsettingsd.conf").unlink()
+        k = self.tmp / ".config"
+        (k / "kdeglobals").write_text("[General]\nColorScheme=BreezeDark\nAccentColor=255,0,128\n\n"
+                                      "[Colors:Window]\nBackgroundNormal=42,46,50\nForegroundNormal=252,252,252\n")
+        th = t.detect(cfg={"appearance": "system", "accent": "system"})
+        self.assertTrue(th.dark)
+        self.assertEqual(t.hexc(th.bg), "#2a2e32")
+        self.assertEqual(t.hexc(th.accent), "#ff0080")
+
+    def test_manual_light_dark_and_accent_override(self):
+        t = self.theme
+        self._gtk_theme("Dracula", "#282a36", "#f8f8f2", "#bd93f9")
+        os.environ["GTK_THEME"] = "Dracula"
+        th = t.detect(cfg={"appearance": "light", "accent": "system"})
+        self.assertFalse(th.dark)
+        self.assertFalse(t.is_dark(th.bg))
+        th = t.detect(cfg={"appearance": "system", "accent": "neon-cyan"})
+        self.assertEqual(t.hexc(th.accent), "#00f0ff")
+        th = t.detect(cfg={"appearance": "dark", "accent": "#123456"})
+        self.assertTrue(th.dark)
+        self.assertEqual(t.hexc(th.accent), "#123456")
+
+    def test_status_colours_meet_aa_on_many_backgrounds(self):
+        t = self.theme
+        backgrounds = ["#ffffff", "#fafafa", "#eff0f1", "#282a36", "#2e3440", "#1e1e2e", "#282828", "#1a1b26",
+                       "#0a0a0f", "#000000", "#383c4a", "#2e3a41", "#2f2f2f"]
+        accents = list(t.PRESETS.values()) + [(255, 255, 255)]
+        for bg in backgrounds:
+            c = t.parse_color(bg)
+            for acc in accents:
+                st = t.status_colors(t.is_dark(c), [c], acc)
+                for k, v in st.items():
+                    self.assertGreaterEqual(t.contrast(v, c), 4.5, (bg, k, t.hexc(v)))
+
+    def test_cli_settings_appearance_and_accent(self):
+        from linuxguard import cli
+        self.assertEqual(quiet(cli.main, ["settings", "appearance", "dark"])[0], 0)
+        self.assertEqual(quiet(cli.main, ["settings", "accent", "neon-pink"])[0], 0)
+        self.assertEqual(quiet(cli.main, ["settings", "appearance", "blue"])[0], 2)
+        cfg = common.load_config()
+        self.assertEqual(cfg["appearance"], "dark")
+        self.assertEqual(cfg["accent"], "neon-pink")
+
+
+class T116InstallParts(unittest.TestCase):
+    """install.sh: the parts fallback (LG.part0..3) and LG_PARTS=1."""
+
+    def _base(self, parts=True, corrupt_part=None, with_single=True):
+        import hashlib
+        d = Path(tempfile.mkdtemp())
+        app = d / "Linux-Guard-x86_64.AppImage"
+        app.write_bytes(b"#!/bin/sh\necho \"installed with: $*\" > \"$LG_MARK\"\nexit 0\n" + os.urandom(3000))
+        app.chmod(0o755)
+        data = app.read_bytes()
+        lines = [f"{hashlib.sha256(data).hexdigest()}  Linux-Guard-x86_64.AppImage"]
+        if parts:
+            n = 4
+            step = len(data) // n + 1
+            for i in range(n):
+                chunk = data[i * step:(i + 1) * step]
+                (d / f"LG.part{i}").write_bytes(chunk)
+            for i in range(n):
+                h = hashlib.sha256((d / f"LG.part{i}").read_bytes()).hexdigest()
+                lines.append(f"{h}  LG.part{i}")
+            if corrupt_part is not None:
+                p = d / f"LG.part{corrupt_part}"
+                p.write_bytes(b"broken" + p.read_bytes()[6:])
+        (d / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+        if not with_single:
+            app.unlink()
+        return d
+
+    def _run(self, base, **extra):
+        mark = base / "mark.txt"
+        env = dict(os.environ, LG_BASE=str(base), LG_MARK=str(mark), LG_LAUNCH="0")
+        env.update(extra)
+        r = subprocess.run(["sh", os.path.join(W, "install.sh")], env=env, capture_output=True, text=True, timeout=60)
+        return r, mark
+
+    def test_forced_parts_path(self):
+        base = self._base()
+        r, mark = self._run(base, LG_PARTS="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Joining 4 parts", r.stdout)
+        self.assertEqual(mark.read_text().strip(), "installed with: install")
+        shutil.rmtree(base)
+
+    def test_missing_single_file_falls_back_to_parts(self):
+        base = self._base(with_single=False)
+        r, mark = self._run(base)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("trying the parts", r.stdout)
+        self.assertTrue(mark.exists())
+        shutil.rmtree(base)
+
+    def test_corrupt_part_aborts(self):
+        base = self._base(corrupt_part=2)
+        r, mark = self._run(base, LG_PARTS="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(mark.exists())
+        self.assertIn("LG.part2 does not match", r.stderr)
+        shutil.rmtree(base)
 
 
 if __name__ == "__main__":

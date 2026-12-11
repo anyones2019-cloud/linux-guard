@@ -50,6 +50,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.8" date="2026-12-11">
+      <description>
+        <p>The window no longer shakes during a full scan. Follows the desktop's light or dark mode and accent
+        colour, with status colours readable in both. Settings is split into one page per group. Scheduled scans
+        are visible on the main page, with separate quick and full schedules set in plain English. The installer
+        can fall back to the download parts.</p>
+      </description>
+    </release>
     <release version="1.0.7" date="2026-12-10">
       <description>
         <p>One-line installer (install.sh). A tray icon (i3, Sway, Hyprland, KDE, XFCE, Cinnamon, GNOME with AppIndicator)

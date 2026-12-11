@@ -2,10 +2,10 @@
 # Copyright (C) 2026 David Watters
 """Downloads watch (inotify) and the systemd user units that run it, the updates, the scheduled
 scans and the USB / disc watcher."""
-import ctypes, ctypes.util, os, select, shutil, stat, struct, sys, time
+import re, ctypes, ctypes.util, os, select, shutil, stat, struct, sys, time
 from pathlib import Path
 
-from .common import (HOME, UNIT_DIR, appimage_path, load_config, log_action, notify, watch_dirs, run,
+from .common import (HOME, UNIT_DIR, appimage_path, load_config, log_action, notify, watch_dirs, run, WEEKDAYS,
                      QUAR_DIR, read_state, write_state, _xdg)
 from . import engine, quarantine
 
@@ -21,8 +21,11 @@ UPD_SERVICE = "linux-guard-update.service"
 UPD_TIMER = "linux-guard-update.timer"
 SCAN_SERVICE = "linux-guard-scan.service"
 SCAN_TIMER = "linux-guard-scan.timer"
+SCAN_FULL_SERVICE = "linux-guard-scan-full.service"
+SCAN_FULL_TIMER = "linux-guard-scan-full.timer"
 MEDIA_UNIT = "linux-guard-media.service"
-ALL_UNITS = (WATCH_UNIT, UPD_SERVICE, UPD_TIMER, SCAN_SERVICE, SCAN_TIMER, MEDIA_UNIT)
+ALL_UNITS = (WATCH_UNIT, UPD_SERVICE, UPD_TIMER, SCAN_SERVICE, SCAN_TIMER, SCAN_FULL_SERVICE, SCAN_FULL_TIMER,
+             MEDIA_UNIT)
 INSTALL_PATH = HOME / "Applications" / "Linux-Guard-x86_64.AppImage"
 
 
@@ -294,35 +297,116 @@ def systemctl(*args):
     return run(["systemctl", "--user", *args], timeout=60)
 
 
-def on_calendar(cfg=None):
-    """systemd OnCalendar= value for the scheduled scan (None when it is off)."""
+def _sched_keys(kind):
+    """Config keys of the quick ('quick') or full ('full') schedule."""
+    if kind == "full":
+        return "schedule_full", "schedule_full_time", "schedule_full_weekday"
+    return "schedule", "schedule_time", "schedule_weekday"
+
+
+def _sched_extra_keys(kind):
+    return ("schedule_full_monthday", "schedule_full_date") if kind == "full" else ("schedule_monthday", "schedule_date")
+
+
+def on_calendar(cfg=None, kind="quick"):
+    """systemd OnCalendar= value for the scheduled quick / full scan (None when it is off)."""
     cfg = cfg or load_config()
-    how = cfg.get("schedule", "off")
-    hh, mm = (cfg.get("schedule_time") or "12:30").split(":")
+    k_how, k_time, k_day = _sched_keys(kind)
+    how = cfg.get(k_how, "off")
+    hh, mm = (cfg.get(k_time) or "12:30").split(":")
     t = f"{int(hh):02d}:{int(mm):02d}:00"
     if how == "daily":
         return f"*-*-* {t}"
     if how == "weekly":
-        return f"{cfg.get('schedule_weekday', 'Mon')} *-*-* {t}"
+        return f"{cfg.get(k_day, 'Mon')} *-*-* {t}"
+    k_md, k_date = _sched_extra_keys(kind)
     if how == "monthly":
-        return f"*-*-01 {t}"
+        return f"*-*-{int(cfg.get(k_md, 1)):02d} {t}"
     if how == "yearly":
-        return f"*-01-01 {t}"
+        mo, dd = str(cfg.get(k_date, "01-01")).split("-")
+        return f"*-{int(mo):02d}-{int(dd):02d} {t}"
     return None
 
 
-def schedule_text(cfg=None):
+def next_run(cfg=None, kind="quick", now=None, use_timer=True):
+    """Datetime of the next run of the quick / full schedule, or None when it is off.
+    Asks the systemd timer first (NextElapseUSecRealtime); otherwise works it out from the settings."""
+    import datetime as dt
     cfg = cfg or load_config()
-    how = cfg.get("schedule", "off")
+    k_how, k_time, k_day = _sched_keys(kind)
+    how = cfg.get(k_how, "off")
+    if how == "off":
+        return None
+    timer = SCAN_FULL_TIMER if kind == "full" else SCAN_TIMER
+    if use_timer and shutil.which("systemctl"):
+        out = systemctl("show", timer, "-p", "NextElapseUSecRealtime", "--value").stdout.strip()
+        if out and out not in ("n/a", "0"):
+            try:                                   # e.g. "Mon 2026-12-14 12:30:00 GMT"
+                m = re.search(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)", out)
+                if m:
+                    return dt.datetime.strptime(m.group(1) + " " + m.group(2), "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pass
+    now = now or dt.datetime.now()
+    hh, mm = (int(x) for x in (cfg.get(k_time) or "12:30").split(":"))
+    k_md, k_date = _sched_extra_keys(kind)
+    if how == "daily":
+        cand = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return cand if cand > now else cand + dt.timedelta(days=1)
+    if how == "weekly":
+        wd = WEEKDAYS.index(cfg.get(k_day, "Mon"))
+        cand = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        cand += dt.timedelta(days=(wd - cand.weekday()) % 7)
+        return cand if cand > now else cand + dt.timedelta(days=7)
+    if how == "monthly":
+        d = int(cfg.get(k_md, 1))
+        cand = now.replace(day=d, hour=hh, minute=mm, second=0, microsecond=0)
+        if cand <= now:
+            y, mth = (now.year + (now.month == 12), now.month % 12 + 1)
+            cand = cand.replace(year=y, month=mth)
+        return cand
+    mo, dd = (int(x) for x in str(cfg.get(k_date, "01-01")).split("-"))
+    cand = now.replace(month=mo, day=dd, hour=hh, minute=mm, second=0, microsecond=0)
+    return cand if cand > now else cand.replace(year=now.year + 1)
+
+
+def next_run_text(cfg=None, kind="quick"):
+    n = next_run(cfg, kind)
+    return "" if n is None else "Next run: " + n.strftime("%a %d %b, %H:%M")
+
+
+def schedule_text(cfg=None, kind=None):
+    """'quick scan every day at 12:30' for one kind, or both joined by '; ' (kind=None). 'off' if none."""
+    cfg = cfg or load_config()
+    if kind is None:
+        parts = [t for t in (schedule_text(cfg, "quick"), schedule_text(cfg, "full")) if t != "off"]
+        return "; ".join(parts) if parts else "off"
+    k_how, k_time, k_day = _sched_keys(kind)
+    how = cfg.get(k_how, "off")
     if how == "off":
         return "off"
-    when = {"daily": "every day", "weekly": f"every {cfg.get('schedule_weekday', 'Mon')}",
+    when = {"daily": "every day", "weekly": f"every {cfg.get(k_day, 'Mon')}",
             "monthly": "on the 1st of each month", "yearly": "on 1 January"}[how]
-    return f"{cfg.get('schedule_type', 'quick')} scan {when} at {cfg.get('schedule_time')}"
+    return f"{kind} scan {when} at {cfg.get(k_time)}"
+
+
+def schedule_summary(cfg=None):
+    """Short text for the main page: 'Daily quick scan, 12:30; weekly full scan, Mon 12:30'."""
+    cfg = cfg or load_config()
+    parts = []
+    for kind in ("quick", "full"):
+        k_how, k_time, k_day = _sched_keys(kind)
+        how = cfg.get(k_how, "off")
+        if how == "off":
+            continue
+        word = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "yearly": "Yearly"}[how]
+        day = f" {cfg.get(k_day, 'Mon')}" if how == "weekly" else ""
+        parts.append(f"{word} {kind} scan,{day} {cfg.get(k_time)}")
+    return "; ".join(parts) if parts else "No scheduled scan — Set one"
 
 
 def _write_scan_timer(cfg=None):
-    cal = on_calendar(cfg) or "*-01-01 12:30:00"      # unit stays valid when the schedule is off
+    cal = on_calendar(cfg, "quick") or "*-01-01 12:30:00"      # unit stays valid when the schedule is off
     (UNIT_DIR / SCAN_TIMER).write_text(f"""[Unit]
 Description=Linux Guard - scheduled virus scan
 
@@ -384,9 +468,31 @@ ConditionPathExists={exe_e}
 
 [Service]
 Type=oneshot
-ExecStart="{exe_e}" scheduled-scan
+ExecStart="{exe_e}" scheduled-scan --type quick
 Nice=15
 IOSchedulingClass=idle
+""")
+    cal = on_calendar(cfg, "full") or "*-01-01 12:30:00"
+    (UNIT_DIR / SCAN_FULL_SERVICE).write_text(f"""[Unit]
+Description=Linux Guard - scheduled full virus scan
+ConditionPathExists={exe_e}
+
+[Service]
+Type=oneshot
+ExecStart="{exe_e}" scheduled-scan --type full
+Nice=15
+IOSchedulingClass=idle
+""")
+    (UNIT_DIR / SCAN_FULL_TIMER).write_text(f"""[Unit]
+Description=Linux Guard - scheduled full virus scan
+
+[Timer]
+OnCalendar={cal}
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
 """)
     _write_scan_timer(cfg)
     (UNIT_DIR / MEDIA_UNIT).write_text(f"""[Unit]
@@ -456,21 +562,29 @@ def timer_off():
 
 
 def schedule_apply(cfg=None):
-    """Turn the scan timer on/off to match the settings. Returns (ok, message)."""
+    """Turn the quick and full scan timers on/off to match the settings. Returns (ok, message)."""
     cfg = cfg or load_config()
-    if cfg.get("schedule", "off") == "off":
-        if (UNIT_DIR / SCAN_TIMER).exists():
-            r = systemctl("disable", "--now", SCAN_TIMER)
-            log_action("schedule-off")
-            return r.returncode == 0, (r.stderr or r.stdout).strip()
-        return True, ""
-    exe = _need_exe()
-    _write_units(exe, cfg)
-    r = systemctl("enable", SCAN_TIMER)
-    if r.returncode == 0:
-        r = systemctl("restart", SCAN_TIMER)      # starts it, or picks up a changed time / interval
-    log_action("schedule-on", detail=schedule_text(cfg))
-    return r.returncode == 0, (r.stderr or r.stdout).strip()
+    exe = None
+    results = []
+    for kind, timer in (("quick", SCAN_TIMER), ("full", SCAN_FULL_TIMER)):
+        k_how = _sched_keys(kind)[0]
+        if cfg.get(k_how, "off") == "off":
+            if (UNIT_DIR / timer).exists():
+                r = systemctl("disable", "--now", timer)
+                results.append((r.returncode == 0, (r.stderr or r.stdout).strip()))
+            continue
+        if exe is None:
+            exe = _need_exe()
+            _write_units(exe, cfg)
+        else:
+            _write_units(exe, cfg)
+        r = systemctl("enable", timer)
+        if r.returncode == 0:
+            r = systemctl("restart", timer)      # starts it, or picks up a changed time / interval
+        results.append((r.returncode == 0, (r.stderr or r.stdout).strip()))
+    ok = all(r[0] for r in results)
+    log_action("schedule", detail=schedule_text(cfg))
+    return ok, "; ".join(r[1] for r in results if not r[0])
 
 
 def media_wanted(cfg=None):

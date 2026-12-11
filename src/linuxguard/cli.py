@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Command line + simple numbered menu."""
-import argparse, getpass, os, shutil, sys, tempfile, time, zipfile
+import argparse, getpass, os, re, shutil, sys, tempfile, time, zipfile
 from pathlib import Path
 
-from . import __version__, APP_NAME
+from . import __version__, APP_NAME, theme
 from .common import (ensure_dirs, load_config, save_config, delete_label, DELETE_CHOICES, read_log, read_state,
                      downloads_dir, watch_dirs, log_action, notify, write_state, valid_time, DATA, HOME, SCHEDULES,
                      WEEKDAYS)
@@ -477,6 +477,15 @@ def cmd_settings(args):
             say(f"{key} must be on or off")
             return 2
         cfg[key.replace("-", "_")] = val == "on"
+    elif key in ("appearance", "accent"):
+        v = val.lower()
+        ok = v in ("system", "light", "dark") if key == "appearance" else (
+            v in theme.ACCENT_CHOICES or bool(re.fullmatch(r"#[0-9a-f]{6}", v)))
+        if not ok:
+            say(f"{key} must be one of: " + ("system light dark" if key == "appearance" else
+                                             " ".join(theme.ACCENT_CHOICES) + " or #rrggbb"))
+            return 2
+        cfg[key] = v
     elif key == "yara":
         if val == "off":
             cfg["use_yara"] = False
@@ -649,14 +658,16 @@ def cmd_schedule(how=None, scan_type=None, at=None, day=None):
             return 2
         if not unlock("schedule"):
             return 1
-        cfg["schedule"] = how
-        if scan_type:
-            cfg["schedule_type"] = scan_type
+        if how == "off" and not scan_type:
+            cfg["schedule"] = "off"
+            cfg["schedule_full"] = "off"
+        k_how, k_time, k_day = watch._sched_keys(scan_type or "quick")
+        cfg[k_how] = how
         if at:
             hh, mm = at.split(":")
-            cfg["schedule_time"] = f"{int(hh):02d}:{mm}"
+            cfg[k_time] = f"{int(hh):02d}:{mm}"
         if day:
-            cfg["schedule_weekday"] = day.capitalize()[:3]
+            cfg[k_day] = day.capitalize()[:3]
         save_config(cfg)
         log_action("settings", detail="schedule = " + watch.schedule_text(cfg))
     ok, msg = watch.schedule_apply(cfg)
@@ -671,11 +682,11 @@ def cmd_schedule(how=None, scan_type=None, at=None, day=None):
     return 0 if ok else 1
 
 
-def cmd_scheduled_scan():
-    """Run by the scan timer: the scan type from the settings, with desktop notifications."""
+def cmd_scheduled_scan(scan_type=None):
+    """Run by the scan timers: quick or full (the --type given by the timer), with desktop notifications."""
     prepare()
     cfg = load_config()
-    how = cfg.get("schedule_type", "quick")
+    how = scan_type or "quick"
     engine.refresh_if_needed(out=(lambda *a: None))   # same rules as any scan (setting, interval, back-off)
     if not engine.have_signatures():
         notify("Linux Guard", "Scheduled scan skipped: no virus signatures yet. Connect to the internet and update.")
@@ -1047,7 +1058,8 @@ def main(argv=None):
     sc.add_argument("--type", dest="scan_type", choices=["quick", "full"])
     sc.add_argument("--time", dest="at", metavar="HH:MM")
     sc.add_argument("--day", help="weekday for weekly scans (Mon ... Sun)")
-    sub.add_parser("scheduled-scan")
+    ss = sub.add_parser("scheduled-scan")
+    ss.add_argument("--type", dest="scan_type", choices=["quick", "full"])
     md = sub.add_parser("media", help="USB drive / disc scanning: status | on | off | usb on|off | disc on|off | "
                                        "type quick|full | scan")
     md.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "usb", "disc", "type", "scan"])
@@ -1088,7 +1100,7 @@ def main(argv=None):
         if c == "schedule":
             return cmd_schedule(a.how, a.scan_type, a.at, a.day)
         if c == "scheduled-scan":
-            return cmd_scheduled_scan()
+            return cmd_scheduled_scan(a.scan_type)
         if c == "media":
             return cmd_media(a.action, a.value)
         if c == "media-run":

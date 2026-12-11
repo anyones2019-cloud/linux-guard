@@ -13,14 +13,36 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QLabel, QPushButton, QFrame, QTabWidget, QTableWidget, QTableWidgetItem,
                                QHeaderView, QProgressBar, QPlainTextEdit, QFileDialog, QMessageBox, QComboBox,
                                QCheckBox, QFormLayout, QAbstractItemView, QSpinBox, QDialog, QLineEdit,
-                               QDialogButtonBox, QGroupBox, QTimeEdit, QScrollArea)
+                               QDialogButtonBox, QGroupBox, QTimeEdit, QScrollArea, QListWidget, QStackedWidget,
+                               QSizePolicy)
 
 from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state,
-                     downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater
+                     downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS, donate_links)
+from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater
 
-GREEN, ORANGE, RED, GREY = "#2e9d4f", "#d9822b", "#d64545", "#7a7a7a"
+_STATUS = {"good": "#2e9d4f", "warn": "#d9822b", "bad": "#d64545", "muted": "#7a7a7a"}
+CURRENT_THEME = None
+
+
+def GREEN():
+    return _STATUS["good"]
+
+
+def ORANGE():
+    return _STATUS["warn"]
+
+
+def RED():
+    return _STATUS["bad"]
+
+
+def GREY():
+    return _STATUS["muted"]
+
+
+def _card_bg():
+    return theme.hexc(CURRENT_THEME.bg) if CURRENT_THEME else "#f6f5f4"
 
 
 class Worker(QThread):
@@ -110,7 +132,7 @@ class PasswordDialog(QDialog):
             form.addRow("Type it again:", self.p2)
         lay.addLayout(form)
         self.err = QLabel("")
-        self.err.setStyleSheet(f"color: {RED};")
+        self.err.setStyleSheet(f"color: {RED()};")
         lay.addWidget(self.err)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
@@ -148,7 +170,7 @@ class Card(QFrame):
         self.value.setFont(f)
         self.detail = QLabel("")
         self.detail.setWordWrap(True)
-        self.detail.setStyleSheet("color: gray;")
+        self.detail.setStyleSheet(f"color: {GREY()};")
         lay.addWidget(t)
         lay.addWidget(self.value)
         lay.addWidget(self.detail)
@@ -185,8 +207,11 @@ def table(headers):
     t.setWordWrap(False)
     h = t.horizontalHeader()
     for i in range(len(headers) - 1):
-        h.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(i, QHeaderView.Interactive)
+    h.resizeSection(0, 420)
     h.setStretchLastSection(True)
+    t.setTextElideMode(Qt.ElideMiddle)     # long paths in the results never widen the table
+    t.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
     return t
 
 
@@ -200,6 +225,45 @@ def add_row(t, values, color=None):
             it.setForeground(QColor(color))
         t.setItem(r, c, it)
     return r
+
+
+class ElidedLabel(QLabel):
+    """A one-line label that never asks the layout for the width of its text. A long file path shown during a
+    scan used to make the whole content wider than the window (a horizontal scroll bar appeared and the
+    content jumped sideways: the window looked like it was shaking). The text is shortened in the middle
+    ("/home/david/.../file.bin") to the width the layout gives it, and the full text is the tooltip."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.setTextFormat(Qt.PlainText)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = str(text)
+        self.setToolTip(self._full if len(self._full) > 60 else "")
+        self._elide()
+
+    def fullText(self):
+        return self._full
+
+    def _elide(self):
+        w = max(0, self.contentsRect().width() - 2)
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideMiddle, w))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def sizeHint(self):
+        h = super().sizeHint()
+        return QSize(min(h.width(), 200), h.height())
 
 
 class Main(QMainWindow):
@@ -220,6 +284,10 @@ class Main(QMainWindow):
         self.worker = None
         self.status_worker = None
         self.state = {}
+        self._prog_interval = 0.1          # seconds between progress-text updates
+        self._prog_timer = QTimer(self)
+        self._prog_timer.setSingleShot(True)
+        self._prog_timer.timeout.connect(self._flush_progress)
         self._unlocked_until = 0.0
 
         # Everything sits in a scroll area: a tiling window manager (i3, Sway, Hyprland) or a small screen at
@@ -230,13 +298,14 @@ class Main(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(root)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # nothing inside may scroll sideways
         self.setCentralWidget(scroll)
         self.setMinimumSize(640, 420)
         v = QVBoxLayout(root)
 
         head = QHBoxLayout()
         title = QLabel(f"<span style='font-size:20pt; font-weight:700'>{APP_NAME}</span>"
-                       f"&nbsp;&nbsp;<span style='color:gray'>malware scanner, Downloads watch, email check, firewall</span>")
+                       f"&nbsp;&nbsp;<span style='color:{GREY()}'>malware scanner, Downloads watch, email check, firewall</span>")
         head.addWidget(title)
         head.addStretch(1)
         v.addLayout(head)
@@ -244,8 +313,6 @@ class Main(QMainWindow):
         # "Linux Guard X is out" banner: shown only when an earlier check found a newer release
         self.banner = QFrame()
         self.banner.setFrameShape(QFrame.StyledPanel)
-        self.banner.setStyleSheet("QFrame { background: #e8f1ff; border: 1px solid #3b82f6; border-radius: 6px; }"
-                                  "QLabel { color: #10305f; border: none; background: transparent; }")
         bl = QHBoxLayout(self.banner)
         self.banner_text = QLabel("")
         self.banner_text.setWordWrap(True)
@@ -260,6 +327,7 @@ class Main(QMainWindow):
             (self._upd or {}).get("url") or updater.RELEASES_PAGE)))
         self.b_banner_hide.clicked.connect(self.banner.hide)
         self.banner.hide()
+        restyle_banner(self.banner)
         v.addWidget(self.banner)
 
         cards = QHBoxLayout()
@@ -288,12 +356,28 @@ class Main(QMainWindow):
         btns = [self.b_file, self.b_folder, self.b_quick, self.b_full, self.b_update, self.b_watch, self.b_email,
                 self.b_fw, self.b_check, self.b_test, self.b_bug, self.b_uninst]
         for i, b in enumerate(btns):
-            grid.addWidget(b, i // 3, i % 3)
+            grid.addWidget(b, i // 4, i % 4)
+        for b in btns:
+            b.setMinimumHeight(40)
         v.addLayout(grid)
         self.action_buttons = btns
 
+        # Scheduled scans, right on the main page so they are easy to find
+        srow = QHBoxLayout()
+        self.l_sched = ElidedLabel("")
+        self.b_sched = QPushButton("Schedule...")
+        self.b_sched.setToolTip("Choose when Linux Guard scans by itself (quick scan and full scan separately)")
+        self.b_sched.clicked.connect(self.open_schedule_settings)
+        srow.addWidget(QLabel("<b>Scheduled scans:</b>"))
+        srow.addWidget(self.l_sched, 1)
+        srow.addWidget(self.b_sched)
+        v.addLayout(srow)
+
         self.tabs = QTabWidget()
-        self.tabs.setMinimumHeight(260)
+        self.tabs.setMinimumHeight(240)
+        # the tabs take whatever room is left instead of asking for the height of their tallest page, so the
+        # window content never grows taller than the window (no outer scroll bar, no "shaking")
+        self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         v.addWidget(self.tabs, 1)
         self._build_scan_tab()
         self._build_quarantine_tab()
@@ -414,7 +498,7 @@ class Main(QMainWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         top = QHBoxLayout()
-        self.p_label = QLabel("Ready.")
+        self.p_label = ElidedLabel("Ready.")
         self.p_bar = QProgressBar()
         self.p_bar.setRange(0, 1)
         self.p_bar.setValue(0)
@@ -473,8 +557,105 @@ class Main(QMainWindow):
     def _build_settings_tab(self):
         w = QWidget()
         outer = QVBoxLayout(w)
-        form = QFormLayout()
         cfg = load_config()
+        split = QHBoxLayout()
+        self.settings_list = QListWidget()
+        self.settings_list.setFixedWidth(170)
+        self.settings_stack = QStackedWidget()
+        split.addWidget(self.settings_list)
+        split.addWidget(self.settings_stack, 1)
+        outer.addLayout(split, 1)
+        self.settings_pages = {}
+
+        def page(name):
+            pw = QWidget()
+            pl = QVBoxLayout(pw)
+            self.settings_list.addItem(name)
+            self.settings_stack.addWidget(pw)
+            self.settings_pages[name] = self.settings_stack.count() - 1
+            return pl
+
+        p_scan = page("Scanning")
+        p_sched = page("Scheduled scans")
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        self.sched_widgets = {}
+        for kind, title, sub in (("quick", "Quick scan", "Downloads and the places malware hides to start itself"),
+                                 ("full", "Full scan", "Your whole home folder (slow)")):
+            k_how, k_time, k_day = watch._sched_keys(kind)
+            k_md, k_date = watch._sched_extra_keys(kind)
+            card = QGroupBox()
+            card.setObjectName("schedcard")
+            cl = QVBoxLayout(card)
+            cl.setSpacing(10)
+            head = QHBoxLayout()
+            t = QLabel(f"<b style='font-size:12pt'>{title}</b><br><span style='color:{GREY()}'>{sub}</span>")
+            on = QCheckBox("On")
+            on.setChecked(cfg.get(k_how, "off") != "off")
+            head.addWidget(t, 1)
+            head.addWidget(on, 0, Qt.AlignTop)
+            cl.addLayout(head)
+
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(QLabel("Every"))
+            freq = QComboBox()
+            for k, label in (("daily", "day"), ("weekly", "week"), ("monthly", "month"), ("yearly", "year")):
+                freq.addItem(label, k)
+            cur_how = cfg.get(k_how, "off")
+            freq.setCurrentIndex(max(0, freq.findData(cur_how if cur_how != "off" else "weekly")))
+            row.addWidget(freq)
+            l_on = QLabel("on")
+            row.addWidget(l_on)
+            weekday = QComboBox()
+            for d, full in zip(WEEKDAYS, ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")):
+                weekday.addItem(full, d)
+            weekday.setCurrentIndex(max(0, weekday.findData(cfg.get(k_day, "Mon"))))
+            row.addWidget(weekday)
+            monthday = QComboBox()
+            for d in range(1, 29):
+                suf = "th" if 10 <= d % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d % 10, "th")
+                monthday.addItem(f"the {d}{suf}", d)
+            monthday.setCurrentIndex(max(0, monthday.findData(int(cfg.get(k_md, 1)))))
+            row.addWidget(monthday)
+            date = QComboBox()
+            months = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+                      "October", "November", "December")
+            cmo, cdd = (int(x) for x in str(cfg.get(k_date, "01-01")).split("-"))
+            for mo in range(1, 13):
+                for d in range(1, 29):
+                    date.addItem(f"{d} {months[mo - 1]}", f"{mo:02d}-{d:02d}")
+            date.setCurrentIndex(max(0, date.findData(f"{cmo:02d}-{cdd:02d}")))
+            row.addWidget(date)
+            row.addWidget(QLabel("at"))
+            tm = QTimeEdit()
+            tm.setDisplayFormat("HH:mm")
+            hh, mm = (cfg.get(k_time) or "12:30").split(":")
+            tm.setTime(QTime(int(hh), int(mm)))
+            row.addWidget(tm)
+            row.addStretch(1)
+            cl.addLayout(row)
+            nxt = QLabel("")
+            cl.addWidget(nxt)
+            cl.addStretch(1)
+            cards.addWidget(card, 1)
+            self.sched_widgets[kind] = {"on": on, "freq": freq, "weekday": weekday, "monthday": monthday,
+                                        "date": date, "time": tm, "label_on": l_on, "next": nxt}
+            for wdg in (freq, weekday, monthday, date):
+                wdg.currentIndexChanged.connect(lambda *_a, k=kind: self._sched_refresh(k))
+            tm.timeChanged.connect(lambda *_a, k=kind: self._sched_refresh(k))
+            on.toggled.connect(lambda *_a, k=kind: self._sched_refresh(k))
+        p_sched.addLayout(cards)
+        note = QLabel("The two schedules are separate, for example a daily quick scan and a weekly full scan. "
+                      "If the computer is off at that time, a missed scan runs when it next starts. "
+                      "Press <b>Save settings</b> to apply.")
+        note.setWordWrap(True)
+        p_sched.addWidget(note)
+        p_sched.addStretch(1)
+        for kind in ("quick", "full"):
+            self._sched_refresh(kind)
+
+        form = QFormLayout()
         self.s_delete = QComboBox()
         for d, label in DELETE_CHOICES:
             self.s_delete.addItem(label, d)
@@ -493,63 +674,70 @@ class Main(QMainWindow):
             self.s_mail.addItem(label, k)
         self.s_mail.setCurrentIndex(max(0, self.s_mail.findData(cfg["email_client"])))
         form.addRow("Email program:", self.s_mail)
+        p_scan.addLayout(form)
+        p_scan.addStretch(1)
+
+        p_prot = page("Protection")
+        prot = QFormLayout()
         self.s_steam = QCheckBox("Allow Steam Remote Play / in-home streaming through the firewall")
         self.s_steam.setChecked(bool(cfg.get("steam_lan")))
-        form.addRow("Firewall:", self.s_steam)
+        prot.addRow("Firewall:", self.s_steam)
+        p_upd = page("Updates")
+        upd = QFormLayout()
         self.s_upd = QCheckBox("Fetch the newest virus signatures before each scan (if older than the time below)")
         self.s_upd.setChecked(bool(cfg.get("update_before_scan", True)))
-        form.addRow("Signatures:", self.s_upd)
+        upd.addRow("Signatures:", self.s_upd)
         self.s_int = QSpinBox()
         self.s_int.setRange(1, 1440)
         self.s_int.setSuffix(" minutes")
         self.s_int.setValue(int(cfg.get("update_interval_min", 60)))
-        form.addRow("Don't refresh more often than:", self.s_int)
+        upd.addRow("Don't refresh more often than:", self.s_int)
         self.s_auto = QCheckBox("Update the virus signatures automatically every 6 hours")
         self.s_auto.setChecked(watch.timer_is_on())
-        form.addRow("", self.s_auto)
+        upd.addRow("", self.s_auto)
         self.s_ucheck = QCheckBox("Once a day, check whether a newer Linux Guard is out (only asks GitHub; never installs by itself)")
         self.s_ucheck.setChecked(bool(cfg.get("update_check", True)))
-        form.addRow("Program updates:", self.s_ucheck)
+        upd.addRow("Program updates:", self.s_ucheck)
+        p_upd.addLayout(upd)
+        p_upd.addStretch(1)
+
+        p_tray = page("Tray & startup")
+        tray = QFormLayout()
         self.s_tmin = QCheckBox("Closing the window keeps Linux Guard in the system tray (if the desktop has one)")
         self.s_tmin.setChecked(bool(cfg.get("tray_minimize", True)))
-        form.addRow("Tray icon:", self.s_tmin)
+        tray.addRow("Tray icon:", self.s_tmin)
         self.s_tauto = QCheckBox("Start the tray icon when I log in")
         self.s_tauto.setChecked(bool(cfg.get("tray_autostart", True)))
-        form.addRow("", self.s_tauto)
+        tray.addRow("", self.s_tauto)
         tnote = QLabel("No tray icon on GNOME? GNOME has no system tray of its own. Install the \"AppIndicator and "
                        "KStatusNotifierItem Support\" extension (Ubuntu has it on already; Fedora: sudo dnf install "
                        "gnome-shell-extension-appindicator, then enable it in Extensions). Without a tray Linux Guard "
                        "simply works without the icon.")
         tnote.setWordWrap(True)
-        tnote.setStyleSheet("color: gray")
-        form.addRow("", tnote)
-        outer.addLayout(form)
+        tnote.setStyleSheet(f"color: {GREY()}")
+        tray.addRow("", tnote)
+        p_tray.addLayout(tray)
+        p_tray.addStretch(1)
 
-        g = QGroupBox("Scheduled scan")
-        gf = QFormLayout(g)
-        self.s_sched = QComboBox()
-        for k, label in (("off", "Off"), ("daily", "Every day"), ("weekly", "Every week"),
-                         ("monthly", "Every month (on the 1st)"), ("yearly", "Every year (1 January)")):
-            self.s_sched.addItem(label, k)
-        self.s_sched.setCurrentIndex(max(0, self.s_sched.findData(cfg["schedule"])))
-        gf.addRow("How often:", self.s_sched)
-        self.s_stype = QComboBox()
-        self.s_stype.addItem("Quick scan (Downloads + places malware hides)", "quick")
-        self.s_stype.addItem("Full scan (whole home folder, slow)", "full")
-        self.s_stype.setCurrentIndex(max(0, self.s_stype.findData(cfg["schedule_type"])))
-        gf.addRow("Scan:", self.s_stype)
-        self.s_time = QTimeEdit()
-        self.s_time.setDisplayFormat("HH:mm")
-        hh, mm = cfg["schedule_time"].split(":")
-        self.s_time.setTime(QTime(int(hh), int(mm)))
-        gf.addRow("At:", self.s_time)
-        self.s_day = QComboBox()
-        for d in WEEKDAYS:
-            self.s_day.addItem(d, d)
-        self.s_day.setCurrentIndex(max(0, self.s_day.findData(cfg["schedule_weekday"])))
-        gf.addRow("Day (weekly):", self.s_day)
-        gf.addRow(QLabel("If the laptop is off at that time, the scan runs soon after it starts."))
-        outer.addWidget(g)
+        p_app = page("Appearance")
+        appear = QFormLayout()
+        self.s_appear = QComboBox()
+        for k, label in (("system", "System (follow the desktop's light or dark mode)"), ("light", "Light"),
+                         ("dark", "Dark")):
+            self.s_appear.addItem(label, k)
+        self.s_appear.setCurrentIndex(max(0, self.s_appear.findData(str(cfg.get("appearance", "system")))))
+        appear.addRow("Colours:", self.s_appear)
+        self.s_accent = QComboBox()
+        for k in theme.ACCENT_CHOICES:
+            self.s_accent.addItem("System (the desktop's accent colour)" if k == "system" else k.replace("-", " ").capitalize(), k)
+        cur_acc = str(cfg.get("accent", "system")).lower()
+        if self.s_accent.findData(cur_acc) < 0:
+            self.s_accent.addItem(cur_acc, cur_acc)
+        self.s_accent.setCurrentIndex(max(0, self.s_accent.findData(cur_acc)))
+        appear.addRow("Accent colour:", self.s_accent)
+        p_app.addLayout(appear)
+        p_app.addStretch(1)
+
 
         g = QGroupBox("USB drives and discs")
         gf = QFormLayout(g)
@@ -564,8 +752,11 @@ class Main(QMainWindow):
         gf.addRow(self.s_usb)
         gf.addRow(self.s_opt)
         gf.addRow("Scan:", self.s_mtype)
-        outer.addWidget(g)
+        p_prot.addLayout(prot)
+        p_prot.addWidget(g)
+        p_prot.addStretch(1)
 
+        p_sec = page("Security")
         g = QGroupBox("Master password")
         gl = QHBoxLayout(g)
         self.l_lock = QLabel("")
@@ -579,48 +770,60 @@ class Main(QMainWindow):
         gl.addWidget(self.l_lock, 1)
         for b in (self.b_lock_set, self.b_lock_off, self.b_lock_reset):
             gl.addWidget(b)
-        outer.addWidget(g)
+        p_sec.addWidget(g)
+        p_sec.addStretch(1)
         self._update_lock_widgets()
+
+        p_about = page("About")
+        about = QLabel(
+            f"<b>Linux Guard {__version__}</b> - malware scanner, Downloads watch, email check, firewall.<br><br>"
+            "<b>Engines:</b> ClamAV, Linux Malware Detect and YARA Forge signatures, refreshed before scans when online.<br>"
+            "<b>Your files are safe:</b> scanning only reads files. Only a detected file is acted on: "
+            "<b>Kill</b> (stop it if it runs), <b>Quarantine</b> (locked, scrambled store), "
+            "<b>Cure</b> (cleaned copy of an email or archive), <b>Delete</b> (after the grace period you chose).<br>"
+            "<b>Honest limits:</b> no scanner catches everything. The master password cannot stop someone who is "
+            "already logged in as you, and a firewall cannot stop a DDoS attack that fills your internet line.")
+        about.setWordWrap(True)
+        about.setTextFormat(Qt.RichText)
+        p_about.addWidget(about)
+        # Donate: hidden until DONATE_URLS (common.py) has a link
+        self.donate_row = QWidget()
+        dl = QHBoxLayout(self.donate_row)
+        dl.setContentsMargins(0, 0, 0, 0)
+        self.b_donate = QPushButton("Donate ♥")
+        self.b_donate.clicked.connect(self.show_donate)
+        dl.addWidget(self.b_donate)
+        dl.addStretch(1)
+        self.donate_row.setVisible(bool(donate_links()))
+        p_about.addWidget(self.donate_row)
+        p_about.addStretch(1)
+
         b = QPushButton("Save settings")
         b.clicked.connect(self.on_save_settings)
         r = QHBoxLayout()
         r.addWidget(b)
         r.addStretch(1)
         outer.addLayout(r)
-        about = QLabel(
-            "<b>How it protects you</b><br>"
-            "Engines: ClamAV with official signatures, Linux Malware Detect signatures, YARA Forge core rules - "
-            "refreshed automatically before scans when you are online (and every 6 hours if auto-update is on). "
-            "Offline, scans simply use the signatures you already have.<br>"
-            "<b>Your files are safe:</b> scanning only reads files. Clean files are never changed, moved or "
-            "re-saved. Only a file that is detected is acted on:<br>"
-            "1. <b>Kill</b> - if the threat is running, your programs using it are stopped (programs running as "
-            "another user, e.g. the system, are only reported). If something would start it again at login "
-            "(autostart, background service, scheduled task) you are asked before it is switched off.<br>"
-            "2. <b>Quarantine</b> - the file is moved into a locked, scrambled store where it can't run.<br>"
-            "3. <b>Cure</b> - emails and zip/tar archives get a cleaned copy with only the infected attachment/file "
-            "removed. The copy is scanned again and only put back if it is clean; the original stays in quarantine.<br>"
-            "4. <b>Delete</b> - ordinary infected files (programs, scripts, documents) can't be disinfected by any "
-            "Linux scanner, so they stay in quarantine and are deleted after the time chosen above. Until then you "
-            "can restore a false alarm from the Quarantine tab. YARA 'suspicious' matches are never auto-deleted.<br><br>"
-            "<b>Honest limits</b><br>"
-            "No scanner catches everything, especially brand-new malware. Scans are on demand, scheduled, the "
-            "Downloads watch and USB drives / discs when they are opened - files elsewhere are checked when you scan "
-            "them. The master password stops other people switching Linux Guard off through the app; it can't stop "
-            "someone who is already logged in as you from deleting its settings in a terminal. A big DDoS attack fills your internet line "
-            "before it reaches this laptop; only your internet provider can stop that. The firewall makes the laptop "
-            "ignore uninvited connections and port scans, and your games/Steam keep working because outgoing "
-            "connections are never blocked.")
-        about.setWordWrap(True)
-        about.setTextFormat(Qt.RichText)
-        outer.addWidget(about)
-        outer.addStretch(1)
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setFrameShape(QFrame.NoFrame)
-        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        sa.setWidget(w)
-        self.tabs.addTab(sa, "Settings && help")
+        self.settings_list.currentRowChanged.connect(self.settings_stack.setCurrentIndex)
+        self.settings_list.setCurrentRow(0)
+        self.tabs.addTab(w, "Settings && help")
+
+    def show_donate(self):
+        links = donate_links()
+        if not links:
+            return
+        if len(links) == 1:
+            QDesktopServices.openUrl(QUrl(links[0][1]))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText("Support Linux Guard:")
+        buttons = {box.addButton(label, QMessageBox.AcceptRole): url for label, url in links}
+        box.addButton("Close", QMessageBox.RejectRole)
+        box.exec()
+        url = buttons.get(box.clickedButton())
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
 
     # ------------------------------------------------------------ master password
     UNLOCK_SECS = 300            # after the right password, don't ask again for 5 minutes
@@ -732,6 +935,22 @@ class Main(QMainWindow):
         return True
 
     def on_progress(self, phase, done, total, cur):
+        # show at most ~10 progress texts a second; the newest one is always shown (trailing update)
+        self._prog_pending = (phase, done, total, cur)
+        now = time.monotonic()
+        wait = self._prog_interval - (now - getattr(self, "_prog_shown", 0.0))
+        if wait <= 0:
+            self._flush_progress()
+        elif not self._prog_timer.isActive():
+            self._prog_timer.start(int(wait * 1000) + 1)
+
+    def _flush_progress(self):
+        p = getattr(self, "_prog_pending", None)
+        if p is None:
+            return
+        self._prog_pending = None
+        self._prog_shown = time.monotonic()
+        phase, done, total, cur = p
         if total:
             self.p_bar.setRange(0, total)
             self.p_bar.setValue(done)
@@ -745,6 +964,8 @@ class Main(QMainWindow):
             b.setEnabled(True)
         self.b_cancel.setEnabled(False)
         msg = res if isinstance(res, str) else f"{label}: finished."
+        self._prog_pending = None
+        self._prog_timer.stop()
         self.p_label.setText(msg)
         self.statusBar().showMessage(msg, 15000)
         self.refresh_status()
@@ -776,7 +997,7 @@ class Main(QMainWindow):
 
     def show_detections(self, dets):
         for d in dets:
-            add_row(self.results, [d.path, d.threat, d.engine, d.action], RED if d.kind == "malware" else ORANGE)
+            add_row(self.results, [d.path, d.threat, d.engine, d.action], RED() if d.kind == "malware" else ORANGE())
 
     # ------------------------------------------------------------ tasks (run in the worker thread)
     def _t_prepare(self, w):
@@ -910,7 +1131,7 @@ class Main(QMainWindow):
         self._last_mail = []
         self.run_task("Scanning email", self._t_email, after=lambda: [
             add_row(self.results, [f"{f.client}: {f.subject or '(no subject)'} - from {f.sender}",
-                                   f.threat, "ClamAV", f.action], RED) for f in self._last_mail])
+                                   f.threat, "ClamAV", f.action], RED()) for f in self._last_mail])
 
     def on_firewall(self):
         fw = self.state.get("fw", {})
@@ -1030,16 +1251,22 @@ class Main(QMainWindow):
         new["steam_lan"] = self.s_steam.isChecked()
         new["update_before_scan"] = self.s_upd.isChecked()
         new["update_interval_min"] = int(self.s_int.value())
-        new["schedule"] = self.s_sched.currentData()
-        new["schedule_type"] = self.s_stype.currentData()
-        new["schedule_time"] = self.s_time.time().toString("HH:mm")
-        new["schedule_weekday"] = self.s_day.currentData()
+        for kind, sw in self.sched_widgets.items():
+            k_how, k_time, k_day = watch._sched_keys(kind)
+            k_md, k_date = watch._sched_extra_keys(kind)
+            new[k_how] = sw["freq"].currentData() if sw["on"].isChecked() else "off"
+            new[k_time] = sw["time"].time().toString("HH:mm")
+            new[k_day] = sw["weekday"].currentData()
+            new[k_md] = int(sw["monthday"].currentData())
+            new[k_date] = sw["date"].currentData()
         new["media_usb"] = self.s_usb.isChecked()
         new["media_optical"] = self.s_opt.isChecked()
         new["media_scan_type"] = self.s_mtype.currentData()
         new["update_check"] = self.s_ucheck.isChecked()
         new["tray_minimize"] = self.s_tmin.isChecked()
         new["tray_autostart"] = self.s_tauto.isChecked()
+        new["appearance"] = self.s_appear.currentData()
+        new["accent"] = self.s_accent.currentData()
         return new
 
     def on_save_settings(self):
@@ -1056,11 +1283,17 @@ class Main(QMainWindow):
         save_config(new)
         if "tray_autostart" in changed:
             desktop.tray_autostart_apply(new)
+        if changed & {"appearance", "accent"}:
+            apply_palette(QApplication.instance())
+            restyle_banner(self.banner)
+            self.refresh_status()
+            self.refresh_log()
         log_action("settings", detail=", ".join(f"{k}={new[k]}" for k in sorted(changed)) +
                    (f" auto_update={timer_now}" if timer_was != timer_now else ""))
-        sched = changed & {"schedule", "schedule_type", "schedule_time", "schedule_weekday"}
+        sched = changed & {"schedule", "schedule_type", "schedule_time", "schedule_weekday",
+                            "schedule_full", "schedule_full_time", "schedule_full_weekday"}
         med = changed & {"media_usb", "media_optical", "media_scan_type"}
-        turned_on = (sched and new["schedule"] != "off") or (med and watch.media_wanted(new))
+        turned_on = (sched and (new["schedule"] != "off" or new.get("schedule_full", "off") != "off")) or (med and watch.media_wanted(new))
         if sched or med or timer_was != timer_now:
             self.run_task("Applying settings", self._t_apply, bool(sched), bool(med),
                           timer_now if timer_was != timer_now else None,
@@ -1100,8 +1333,52 @@ class Main(QMainWindow):
         self.status_worker.ready.connect(self.apply_status)
         self.status_worker.start()
 
+    def open_schedule_settings(self):
+        """Jump straight to the Scheduled scans page of Settings."""
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i).startswith("Settings"):
+                self.tabs.setCurrentIndex(i)
+                break
+        self.settings_list.setCurrentRow(self.settings_pages["Scheduled scans"])
+        self.settings_list.setFocus()
+
+    def _sched_refresh(self, kind):
+        """Show only the fields that fit the chosen repeat, and the next-run line."""
+        sw = self.sched_widgets[kind]
+        f = sw["freq"].currentData()
+        on = sw["on"].isChecked()
+        sw["label_on"].setVisible(f != "daily")
+        sw["weekday"].setVisible(f == "weekly")
+        sw["monthday"].setVisible(f == "monthly")
+        sw["date"].setVisible(f == "yearly")
+        for key in ("freq", "weekday", "monthday", "date", "time"):
+            sw[key].setEnabled(on)
+        if not on:
+            sw["next"].setText("Off")
+            return
+        cfg = dict(load_config())
+        k_how, k_time, k_day = watch._sched_keys(kind)
+        k_md, k_date = watch._sched_extra_keys(kind)
+        cfg[k_how] = f
+        cfg[k_time] = sw["time"].time().toString("HH:mm")
+        cfg[k_day] = sw["weekday"].currentData()
+        cfg[k_md] = int(sw["monthday"].currentData())
+        cfg[k_date] = sw["date"].currentData()
+        try:
+            n = watch.next_run(cfg, kind, use_timer=False)
+            sw["next"].setText("" if n is None else "Next run: " + n.strftime("%a %d %b, %H:%M"))
+        except Exception:
+            sw["next"].setText("")
+
+    def refresh_schedule_label(self):
+        try:
+            self.l_sched.setText(watch.schedule_summary())
+        except Exception:
+            pass
+
     def apply_status(self, st):
         self.state = st
+        self.refresh_schedule_label()
         if self.tray:
             self.tray.refresh(st, self._upd)
         info = st["info"]
@@ -1117,17 +1394,17 @@ class Main(QMainWindow):
                 extra.append(f"YARA ({info['yara'].get('rules', '?')} rules)")
             built = info.get("daily_built")
             when = engine._ago(built) if built else (d.get("date", "")[:11])
-            self.c_sig.set("Up to date" if age < 3 else f"{age:.0f} days old", GREEN if age < 3 else ORANGE,
+            self.c_sig.set("Up to date" if age < 3 else f"{age:.0f} days old", GREEN() if age < 3 else ORANGE(),
                            f"ClamAV {sum(h['sigs'] for h in c.values()) / 1e6:.2f} M signatures, daily v{d.get('version')}"
                            f" ({when})" + (" + " + " + ".join(extra) if extra else "")
                            + ("\nAuto-update: on" if st["timer"] else "\nAuto-update: off")
                            + (f"\nLast refresh: {engine._ago(info['last_ok'])}" if info.get("last_ok") else ""))
         else:
-            self.c_sig.set("Missing", RED, "Press 'Update signatures'")
+            self.c_sig.set("Missing", RED(), "Press 'Update signatures'")
         cfg = st["cfg"]
         sched = watch.schedule_text(cfg)
         kinds = [x for x, on in (("USB", cfg.get("media_usb")), ("discs", cfg.get("media_optical"))) if on]
-        self.c_watch.set("ON" if st["watch"] else "OFF", GREEN if st["watch"] else ORANGE,
+        self.c_watch.set("ON" if st["watch"] else "OFF", GREEN() if st["watch"] else ORANGE(),
                          ", ".join(map(str, watch_dirs(cfg))) +
                          "\nUSB / disc scan: " + (("on" if st.get("media") else "off") +
                                                   (f" ({' + '.join(kinds)})" if kinds and st.get("media") else "")
@@ -1139,29 +1416,29 @@ class Main(QMainWindow):
         fw = st["fw"]
         be = fw.get("backend")
         if not fw.get("available"):
-            self.c_fw.set("Not installed", GREY, "No firewall program found. Install one:\n" +
+            self.c_fw.set("Not installed", GREY(), "No firewall program found. Install one:\n" +
                           (fw.get("install_hint") or firewall.install_hint()))
         elif be == "ufw":
             u = fw.get("ufw") or {}
             if not fw.get("running"):
-                self.c_fw.set("ufw off", RED, "ufw is installed but switched off - press 'Harden firewall'")
+                self.c_fw.set("ufw off", RED(), "ufw is installed but switched off - press 'Harden firewall'")
             elif fw.get("hardened"):
-                self.c_fw.set("Hardened", GREEN, "ufw active and hardened\n" + u.get("defaults", ""))
+                self.c_fw.set("Hardened", GREEN(), "ufw active and hardened\n" + u.get("defaults", ""))
             else:
-                self.c_fw.set("Standard", ORANGE, "ufw active, not hardened\n" + u.get("defaults", ""))
+                self.c_fw.set("Standard", ORANGE(), "ufw active, not hardened\n" + u.get("defaults", ""))
         elif not fw.get("running"):
-            self.c_fw.set("Not running", RED, "firewalld is not running - press 'Harden firewall'")
+            self.c_fw.set("Not running", RED(), "firewalld is not running - press 'Harden firewall'")
         elif fw.get("need_admin"):
-            self.c_fw.set("Hardened" if fw.get("hardened") else "Running", GREEN,
+            self.c_fw.set("Hardened" if fw.get("hardened") else "Running", GREEN(),
                           "firewalld running (details need admin)")
         elif fw.get("hardened"):
-            self.c_fw.set("Hardened", GREEN, "Uninvited incoming traffic is dropped")
+            self.c_fw.set("Hardened", GREEN(), "Uninvited incoming traffic is dropped")
         else:
-            self.c_fw.set("Standard", ORANGE, f"firewalld zone '{fw.get('default_zone')}' - press 'Harden firewall'")
+            self.c_fw.set("Standard", ORANGE(), f"firewalld zone '{fw.get('default_zone')}' - press 'Harden firewall'")
         self.b_fw.setText("Undo firewall hardening" if firewall.undo_possible(fw) else
                           "Firewall already hardened" if fw.get("hardened") else "Harden firewall")
         n = st["quarantine"]
-        self.c_q.set(f"{n} item{'s' if n != 1 else ''}", GREEN if n == 0 else ORANGE,
+        self.c_q.set(f"{n} item{'s' if n != 1 else ''}", GREEN() if n == 0 else ORANGE(),
                      "Can't-cure threats deleted: " + delete_label(st["cfg"]["auto_delete_days"]).lower())
 
     def refresh_quarantine(self):
@@ -1176,8 +1453,8 @@ class Main(QMainWindow):
         self.ltable.setRowCount(0)
         for r in reversed(read_log(500)):
             a = r.get("action", "")
-            color = RED if a in ("quarantined", "email-threat", "not-curable") else (
-                GREEN if a in ("cured", "email-cured", "update", "selftest") else None)
+            color = RED() if a in ("quarantined", "email-threat", "not-curable") else (
+                GREEN() if a in ("cured", "email-cured", "update", "selftest") else None)
             add_row(self.ltable, [r.get("time", ""), a, r.get("path", ""), r.get("detail", "")], color)
 
     def closeEvent(self, e):
@@ -1362,24 +1639,65 @@ def dark_mode(app=None):
     return "dark" in style
 
 
+def _qt_scheme(app):
+    try:
+        cs = (app or QGuiApplication.instance()).styleHints().colorScheme()
+        if cs == Qt.ColorScheme.Dark:
+            return "dark"
+        if cs == Qt.ColorScheme.Light:
+            return "light"
+    except Exception:
+        pass
+    return None
+
+
 def apply_palette(app):
+    """Fusion style with a palette built from the desktop's colours (see theme.py). Returns True for dark."""
+    global CURRENT_THEME
+    plat = None
+    try:                                               # the palette the platform theme gave Qt (portal / GTK / KDE)
+        pp = app.palette()
+        plat = {"window": pp.color(QPalette.Window).getRgb()[:3], "window_fg": pp.color(QPalette.WindowText).getRgb()[:3],
+                "base": pp.color(QPalette.Base).getRgb()[:3], "base_fg": pp.color(QPalette.Text).getRgb()[:3],
+                "button": pp.color(QPalette.Button).getRgb()[:3], "accent": pp.color(QPalette.Highlight).getRgb()[:3]}
+    except Exception:
+        plat = None
     app.setStyle("Fusion")                             # built into Qt, always there: same look on every desktop
-    if not dark_mode(app):
-        app.setPalette(app.style().standardPalette())  # Fusion's own light colours, whatever the theme says
-        return False
+    t = theme.detect(qt_scheme=_qt_scheme(app), platform_palette=plat)
+    CURRENT_THEME = t
+    for k in _STATUS:
+        _STATUS[k] = theme.hexc(t.status[k])
     p = QPalette()
-    base, win, text = QColor(35, 38, 41), QColor(42, 46, 50), QColor(230, 230, 230)
-    for role, col in ((QPalette.Window, win), (QPalette.WindowText, text), (QPalette.Base, base),
-                      (QPalette.AlternateBase, win), (QPalette.Text, text), (QPalette.Button, win),
-                      (QPalette.ButtonText, text), (QPalette.ToolTipBase, base), (QPalette.ToolTipText, text),
-                      (QPalette.Highlight, QColor(61, 174, 233)), (QPalette.HighlightedText, QColor(0, 0, 0)),
-                      (QPalette.Mid, QColor(150, 150, 150))):
-        p.setColor(role, col)
+    c = lambda x: QColor(*x)
+    alt = theme.mix(t.base, t.fg, 0.06)
+    mid = theme.mix(t.bg, t.fg, 0.35)
+    disabled = theme.mix(t.fg, t.bg, 0.55)
+    for role, col in ((QPalette.Window, t.bg), (QPalette.WindowText, t.fg), (QPalette.Base, t.base),
+                      (QPalette.AlternateBase, alt), (QPalette.Text, t.base_fg), (QPalette.Button, t.button),
+                      (QPalette.ButtonText, t.fg), (QPalette.ToolTipBase, t.base), (QPalette.ToolTipText, t.base_fg),
+                      (QPalette.Highlight, t.accent), (QPalette.HighlightedText, t.accent_text()),
+                      (QPalette.Mid, mid), (QPalette.Dark, theme.mix(t.bg, (0, 0, 0), 0.25)),
+                      (QPalette.Light, theme.mix(t.bg, (255, 255, 255), 0.25)),
+                      (QPalette.PlaceholderText, theme.mix(t.base_fg, t.base, 0.45))):
+        p.setColor(role, c(col))
     for role in (QPalette.ButtonText, QPalette.WindowText, QPalette.Text):
-        p.setColor(QPalette.Disabled, role, QColor(120, 120, 120))
-    p.setColor(QPalette.Link, QColor(61, 174, 233))
+        p.setColor(QPalette.Disabled, role, c(disabled))
+    p.setColor(QPalette.Link, c(theme.readable(t.accent, t.bg, 4.5)))
     app.setPalette(p)
-    return True
+    return t.dark
+
+
+def restyle_banner(banner):
+    """The 'Linux Guard X is out' banner in the accent colour, with readable text."""
+    t = CURRENT_THEME
+    if t is None or banner is None:
+        return
+    bg = theme.mix(t.bg, t.accent, 0.22 if not t.dark else 0.30)
+    fg = theme.readable(t.fg, bg, 4.5)
+    border = theme.readable(t.accent, t.bg, 3.0)
+    banner.setStyleSheet(f"QFrame {{ background: {theme.hexc(bg)}; border: 1px solid {theme.hexc(border)};"
+                         " border-radius: 6px; }"
+                         f"QLabel {{ color: {theme.hexc(fg)}; border: none; background: transparent; }}")
 
 
 def make_app():
@@ -1458,7 +1776,12 @@ def main(tray_only=False):
         return 0                                       # the running one shows its window; nothing else to do
     apply_palette(app)
     try:                                               # follow a dark/light switch while the window is open
-        app.styleHints().colorSchemeChanged.connect(lambda *_a: apply_palette(app))
+        def _scheme_changed(*_a):
+            apply_palette(app)
+            restyle_banner(w.banner)
+            w.refresh_status()
+            w.refresh_log()
+        app.styleHints().colorSchemeChanged.connect(_scheme_changed)
     except AttributeError:
         pass
     w = Main(tray_only=tray_only)

@@ -1,0 +1,4 @@
+# Donations are switched OFF for now. When David has accounts, uncomment the lines below and put the
+# account names in (and fill in DONATE_URLS in src/linuxguard/common.py so the app shows "Donate").
+# ko_fi: YOUR-KOFI-NAME
+# github: YOUR-GITHUB-SPONSORS-NAME

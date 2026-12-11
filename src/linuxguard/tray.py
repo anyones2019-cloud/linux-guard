@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, __version__, engine, lock, checkup, watch
-from .common import read_state, write_state, load_config
+from .common import read_state, write_state, load_config, donate_links
 
 LEVELS = ("ok", "update", "sigs", "threat")            # least to most important
 DOT = {"ok": "#2e9d4f", "update": "#3b82f6", "sigs": "#d9822b", "threat": "#d64545"}
@@ -105,6 +105,10 @@ class TrayIcon(QObject):
         self.a_new = self.menu.addAction("Update available")
         self.a_new.setVisible(False)
         self.menu.addSeparator()
+        self.menu.addSeparator()
+        self.a_donate = self.menu.addAction("Donate ♥")
+        self.a_donate.setVisible(bool(donate_links()))
+        self.a_donate.triggered.connect(self.open_donate)
         self.a_quit = self.menu.addAction("Quit tray")
         self.a_open.triggered.connect(self.open_window)
         self.a_quick.triggered.connect(lambda: self._with_window(
@@ -168,6 +172,15 @@ class TrayIcon(QObject):
                 w.hide()
             else:
                 self.open_window()
+
+    def open_donate(self):
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        links = donate_links()
+        if len(links) == 1:
+            QDesktopServices.openUrl(QUrl(links[0][1]))
+        elif links:
+            self._with_window(lambda: self.main.show_donate())
 
     def open_window(self):
         w = self.main

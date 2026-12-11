@@ -62,6 +62,21 @@ runs `install`; no root needed):
 curl -fsSL https://raw.githubusercontent.com/anyones2019-cloud/linux-guard/main/install.sh | sh
 ```
 
+If the single AppImage cannot be downloaded, the installer falls back to the parts `LG.part0` ... `LG.part3`
+of the same release: it checks each part against `SHA256SUMS`, joins them, checks the joined AppImage and
+installs it. `LG_PARTS=1` forces the parts. At the end it asks whether to start Linux Guard
+(`LG_LAUNCH=1` / `LG_LAUNCH=0` answers for you).
+
+To test the installer before a release exists, serve a folder with the release files locally:
+
+```bash
+cd /path/to/release-assets        # Linux-Guard-x86_64.AppImage, SHA256SUMS, LG.part0..3
+python3 -m http.server 8000 --bind 127.0.0.1 &
+curl -fsSL https://raw.githubusercontent.com/anyones2019-cloud/linux-guard/main/install.sh | LG_BASE=http://127.0.0.1:8000 sh
+# or, with a local copy of install.sh:  LG_BASE=http://127.0.0.1:8000 sh install.sh
+# parts only:  LG_BASE=http://127.0.0.1:8000 LG_PARTS=1 sh install.sh
+```
+
 **Or by hand:** download `Linux-Guard-x86_64.AppImage` from the Releases page.
 
 ```bash
@@ -86,6 +101,29 @@ Downloads watch and the update timer; it leaves the file where Gear Lever put it
 
 KDE Discover does not manage AppImages on Fedora Atomic desktops or Bazzite, so use the
 terminal or Gear Lever for installing and updating.
+
+## Colours and theme
+
+Linux Guard follows the desktop's light or dark mode and accent colour. It asks, in this order: the setting
+below, `LG_DARK`, the desktop portal (`org.freedesktop.appearance`), Qt's own colour scheme, GNOME-style
+gsettings, GTK `settings.ini` (also written by nwg-look and LXAppearance), `xsettingsd`, KDE `kdeglobals`, and
+the name of the GTK theme. Background, text and accent colours come from KDE's colour scheme or from the GTK
+theme's colour definitions when they can be read; otherwise from Qt's platform palette, otherwise neutral light
+or dark colours. Qt cannot draw with a GTK theme engine, so the colours of the theme are followed, not its exact
+shapes. The status colours (green, amber, red, grey) are picked per mode and adjusted to WCAG AA contrast
+(4.5:1) against the background.
+
+In **Settings & help**: **Colours** = System (default) / Light / Dark, **Accent colour** = System (default),
+blue, teal, green, yellow, orange, red, pink, purple, slate, neon pink, neon cyan, neon green. From a terminal:
+`linux-guard settings appearance dark`, `linux-guard settings accent neon-cyan`.
+
+## Scheduled scans
+
+The main page shows **Scheduled scans:** with the current schedule and a **Schedule...** button that opens the
+**Scheduled scans** page in Settings. There are two independent schedules, one for quick scans and
+one for full scans (for example daily quick + weekly full). Command line:
+`linux-guard schedule daily --type quick --time 12:30`, `linux-guard schedule weekly --type full --day Mon`,
+`linux-guard schedule off` (turns both off; add `--type full` to turn off only the full scan).
 
 ## Update notice
 
@@ -352,6 +390,17 @@ because the YARA module is linked with OpenSSL 3.5, and the OpenSSL licence is n
 with GPL-2.0 on its own.
 It comes with no warranty of any kind. See `LICENSE`. Quarantine and delete actions can remove files
 you wanted to keep; check the quarantine before the grace period ends.
+
+## Support
+
+<!-- Donations are switched OFF until the accounts exist. To switch on: remove this comment marker and the
+     closing one, fill in the links, fill in DONATE_URLS in src/linuxguard/common.py and uncomment
+     .github/FUNDING.yml.
+If Linux Guard is useful to you, you can support its development:
+
+- Ko-fi: https://ko-fi.com/YOUR-KOFI-NAME
+- GitHub Sponsors: https://github.com/sponsors/YOUR-GITHUB-SPONSORS-NAME
+-->
 
 ## Credits
 
