@@ -874,9 +874,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.8")
+        self.assertEqual(linuxguard.__version__, "1.0.9")
         lines = cli.status_lines()
-        self.assertIn("1.0.8", lines[0])
+        self.assertIn("1.0.9", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1754,7 +1754,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.8", txt)
+        self.assertIn("Linux Guard 1.0.9", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -2459,7 +2459,7 @@ class T112UpdateNotice(unittest.TestCase):
             except OSError:
                 pass
         self.u._checked_this_start = False
-        self.urls, self.api = [], {"tag_name": "v1.0.9", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.9"}
+        self.urls, self.api = [], {"tag_name": "v1.0.10", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.10"}
         self._get = self.u._http_get
         self._notify = self.u.notify
         self.pops = []
@@ -2497,15 +2497,15 @@ class T112UpdateNotice(unittest.TestCase):
 
     def test_newer_release_is_found_once_and_notified_once(self):
         a = self.u.check(notify_user=True)
-        self.assertEqual(a["version"], "1.0.9")
-        self.assertEqual(self.pops, ["Linux Guard 1.0.9 is out"])
+        self.assertEqual(a["version"], "1.0.10")
+        self.assertEqual(self.pops, ["Linux Guard 1.0.10 is out"])
         self.u._checked_this_start = False
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
-        self.api = {"tag_name": "v1.0.10"}
+        self.api = {"tag_name": "v1.0.11"}
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
-        self.assertIn("1.0.10", self.pops[1])
+        self.assertIn("1.0.11", self.pops[1])
         self.assertIn("is out", self.u.status_line())
 
     def test_once_a_day_and_once_per_start(self):
@@ -2558,7 +2558,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_status_shows_the_line_and_cli_setting(self):
         self.u.check()
         lines = cli.status_lines()
-        self.assertTrue(any("Update check" in l and "1.0.9 is out" in l for l in lines), lines)
+        self.assertTrue(any("Update check" in l and "1.0.10 is out" in l for l in lines), lines)
         rc, out = quiet(cli.main, ["settings", "update-check", "off"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(common.load_config()["update_check"])
@@ -2580,7 +2580,7 @@ class T112UpdateNotice(unittest.TestCase):
         old = os.environ.get("APPIMAGE")
         os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
         try:
-            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.9", "version": "1.0.9", "url": ""},
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.10", "version": "1.0.10", "url": ""},
                                       download=download, runner=runner, **kw)
         finally:
             if old is None:
@@ -2602,7 +2602,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(ran[0][0][1], "install")
         self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
         self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
-        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.9/") for c in calls))
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.10/") for c in calls))
 
     def test_self_update_bad_checksum_installs_nothing(self):
         download, _ = self._release(sums_ok=False)
@@ -2637,7 +2637,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_self_update_same_version_and_gearlever(self):
-        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.8", "version": "1.0.8", "url": ""})
+        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.9", "version": "1.0.9", "url": ""})
         self.assertTrue(ok)
         self.assertIn("newest", msg)
         old = watch.is_gearlever_managed
@@ -2672,7 +2672,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_self_update_check_option(self):
         rc, out = quiet(cli.main, ["self-update", "--check"])
         self.assertEqual(rc, 0)
-        self.assertIn("1.0.9 is out", out)
+        self.assertIn("1.0.10 is out", out)
 
     def test_verify_download_uses_sha256sum(self):
         d = Path(tempfile.mkdtemp())
@@ -2706,14 +2706,14 @@ class T113Tray(unittest.TestCase):
         old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
         self.assertEqual(tray.tray_state(old)[0], "sigs")
         self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
-        upd = {"version": "1.0.9", "tag": "v1.0.9", "url": ""}
+        upd = {"version": "1.0.10", "tag": "v1.0.10", "url": ""}
         self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
         self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
         threat = dict(fresh, quarantine=2)
         lvl, tip = tray.tray_state(threat, upd)
         self.assertEqual(lvl, "threat")
         self.assertIn("2 items in quarantine", tip)
-        self.assertIn("1.0.8", tip)
+        self.assertIn("1.0.10", tip)
         self.assertIn("Downloads watch is OFF", tray.tray_state(dict(fresh, watch=False))[1])
 
     def _window(self):
@@ -2748,7 +2748,7 @@ class T113Tray(unittest.TestCase):
         self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
         self.assertFalse(t.a_new.isVisible())
         t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
-                  {"version": "1.0.9", "tag": "v1.0.9", "url": ""})
+                  {"version": "1.0.10", "tag": "v1.0.10", "url": ""})
         self.assertTrue(t.a_new.isVisible())
         self.assertIn("Update available", t.a_new.text())
         self.assertIn("ON (turn off)", t.a_watch.text())
@@ -2784,9 +2784,9 @@ class T113Tray(unittest.TestCase):
         self._settle(app, w)
         self.assertFalse(w.banner.isVisible())
         w.show()
-        w.show_update({"version": "1.0.9", "tag": "v1.0.9", "url": ""})
+        w.show_update({"version": "1.0.10", "tag": "v1.0.10", "url": ""})
         self.assertTrue(w.banner.isVisible())
-        self.assertIn("1.0.8", w.banner_text.text())
+        self.assertIn("1.0.10", w.banner_text.text())
         w.show_update(None)
         self.assertFalse(w.banner.isVisible())
         cfg = common.load_config()
@@ -3083,6 +3083,155 @@ class T116InstallParts(unittest.TestCase):
         self.assertFalse(mark.exists())
         self.assertIn("LG.part2 does not match", r.stderr)
         shutil.rmtree(base)
+
+
+class T117GnomeTray(unittest.TestCase):
+    """1.0.9: GNOME hides tray icons; detect it, switch the AppIndicator extension on, or offer to install it."""
+
+    def setUp(self):
+        from linuxguard import gnometray as g
+        self.g = g
+        self.tmp = Path(tempfile.mkdtemp())
+        self.dirs = [self.tmp / "ext"]
+        self.dirs[0].mkdir()
+        self.calls = []
+        self.enabled = []
+        self.saved = (g.run, g.shutil.which)
+        g.run = self._run
+        g.shutil.which = lambda n: "/usr/bin/" + n
+
+    def tearDown(self):
+        self.g.run, self.g.shutil.which = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, cmd, **kw):
+        self.calls.append(list(cmd))
+        ok = lambda out="": subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[:3] == ["gnome-extensions", "list", "--enabled"]:
+            return ok("\n".join(self.enabled) + "\n")
+        if cmd[:2] == ["gnome-extensions", "enable"]:
+            self.enabled.append(cmd[2])
+            return ok()
+        return subprocess.CompletedProcess(cmd, 1, "", "unexpected")
+
+    def test_gnome_detection(self):
+        g = self.g
+        self.assertTrue(g.is_gnome({"XDG_CURRENT_DESKTOP": "GNOME"}))
+        self.assertTrue(g.is_gnome({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}))
+        self.assertTrue(g.is_gnome({"DESKTOP_SESSION": "gnome-wayland"}))
+        self.assertFalse(g.is_gnome({"XDG_CURRENT_DESKTOP": "KDE", "DESKTOP_SESSION": "plasma"}))
+        self.assertFalse(g.is_gnome({}))
+        self.assertEqual(g.status({"XDG_CURRENT_DESKTOP": "KDE"}, self.dirs), "not-gnome")
+        self.assertEqual(self.calls, [])                      # nothing is run off GNOME
+
+    def test_already_enabled(self):
+        g = self.g
+        (self.dirs[0] / g.UUIDS[0]).mkdir()
+        self.enabled = [g.UUIDS[0]]
+        env = {"XDG_CURRENT_DESKTOP": "GNOME"}
+        self.assertEqual(g.status(env, self.dirs), "enabled")
+        self.assertEqual(g.auto_enable(env, self.dirs), "enabled")
+        self.assertFalse([c for c in self.calls if c[:2] == ["gnome-extensions", "enable"]])
+        self.enabled = [g.UUIDS[1]]                           # Ubuntu's own extension counts too
+        self.assertEqual(g.status(env, self.dirs), "enabled")
+
+    def test_installed_but_disabled_is_enabled_quietly(self):
+        g = self.g
+        (self.dirs[0] / g.UUIDS[0]).mkdir()
+        env = {"XDG_CURRENT_DESKTOP": "GNOME"}
+        self.assertEqual(g.status(env, self.dirs), "disabled")
+        self.assertEqual(g.auto_enable(env, self.dirs), "enabled")
+        self.assertIn(["gnome-extensions", "enable", g.UUIDS[0]], self.calls)
+        self.assertEqual(g.status(env, self.dirs), "enabled")
+
+    def test_enable_failure_is_not_an_error(self):
+        g = self.g
+        (self.dirs[0] / g.UUIDS[1]).mkdir()
+        g.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 124, "", "timed out")
+        g.shutil.which = lambda n: "/usr/bin/gnome-extensions" if n == "gnome-extensions" else None
+        self.assertEqual(g.auto_enable({"XDG_CURRENT_DESKTOP": "GNOME"}, self.dirs), "disabled")
+
+    def test_missing_extension(self):
+        g = self.g
+        self.assertEqual(g.status({"XDG_CURRENT_DESKTOP": "GNOME"}, self.dirs), "missing")
+        self.assertEqual(g.auto_enable({"XDG_CURRENT_DESKTOP": "GNOME"}, self.dirs), "missing")
+
+    def test_package_commands(self):
+        g = self.g
+        P = "gnome-shell-extension-appindicator"
+        self.assertEqual(g.package_command("dnf"), ["dnf", "install", "-y", P])
+        self.assertEqual(g.package_command("apt-get"), ["apt-get", "install", "-y", P])
+        self.assertEqual(g.package_command("pacman"), ["pacman", "-S", "--noconfirm", "--needed", P])
+        self.assertEqual(g.package_command("zypper"), ["zypper", "--non-interactive", "install", P])
+        self.assertEqual(g.package_command("rpm-ostree"), ["rpm-ostree", "install", P])
+        self.assertIsNone(g.package_command("emerge"))
+        have = lambda *names: (lambda n: "/usr/bin/" + n if n in names else None)
+        self.assertEqual(g.detect_package_manager(have("dnf", "apt-get"), ostree=False), "dnf")
+        self.assertEqual(g.detect_package_manager(have("apt-get"), ostree=False), "apt-get")
+        self.assertEqual(g.detect_package_manager(have("pacman"), ostree=False), "pacman")
+        self.assertEqual(g.detect_package_manager(have("zypper"), ostree=False), "zypper")
+        self.assertEqual(g.detect_package_manager(have("dnf", "rpm-ostree"), ostree=True), "rpm-ostree")
+        self.assertEqual(g.detect_package_manager(have("dnf", "rpm-ostree"), ostree=False), "dnf")
+        self.assertIsNone(g.detect_package_manager(have(), ostree=False))
+
+    def test_install_through_pkexec(self):
+        g = self.g
+        seen = []
+        def runner(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        have = lambda n: "/usr/bin/" + n if n in ("pkexec", "dnf", "gnome-extensions") else None
+        ok, msg = g.install_extension(runner=runner, which=have, ostree=False)
+        self.assertTrue(ok)
+        self.assertEqual(seen, [["pkexec", "/usr/bin/dnf", "install", "-y", "gnome-shell-extension-appindicator"]])
+        self.assertIn("log out and log back in", msg)
+        self.assertIn(g.UUIDS[0], self.enabled)               # enabled right after the install
+        # immutable Fedora: layered package, needs a reboot
+        have2 = lambda n: "/usr/bin/" + n if n in ("pkexec", "rpm-ostree", "dnf") else None
+        ok, msg = g.install_extension(runner=runner, which=have2, ostree=True)
+        self.assertTrue(ok)
+        self.assertEqual(seen[-1][:3], ["pkexec", "/usr/bin/rpm-ostree", "install"])
+        self.assertIn("restart the computer", msg)
+
+    def test_install_cancelled_or_impossible(self):
+        g = self.g
+        have = lambda n: "/usr/bin/" + n if n in ("pkexec", "dnf") else None
+        ok, msg = g.install_extension(runner=lambda c, **k: subprocess.CompletedProcess(c, 126, "", ""), which=have, ostree=False)
+        self.assertFalse(ok)
+        self.assertIn("nothing was installed", msg)
+        ok, msg = g.install_extension(runner=lambda c, **k: subprocess.CompletedProcess(c, 1, "", "No match for argument"),
+                                      which=have, ostree=False)
+        self.assertFalse(ok)
+        ok, msg = g.install_extension(which=lambda n: None, ostree=False)
+        self.assertFalse(ok)
+        self.assertIn("package manager", msg)
+        ok, msg = g.install_extension(which=lambda n: "/usr/bin/dnf" if n == "dnf" else None, ostree=False)
+        self.assertFalse(ok)
+        self.assertIn("pkexec", msg)
+
+    def test_banner_shows_only_when_missing_and_not_dismissed(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        reset()
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        w = gui.Main()
+        w.show()
+        self.assertTrue(w.gnome_banner.isHidden())
+        w._on_gnome_status("enabled")
+        self.assertTrue(w.gnome_banner.isHidden())
+        w._on_gnome_status("missing")
+        self.assertFalse(w.gnome_banner.isHidden())
+        self.assertEqual(w.b_gnome_go.text(), "Enable top-bar tray icon")
+        self.assertIn("GNOME hides top-bar tray icons by default", w.gnome_text.text())
+        w.dismiss_gnome_banner()
+        self.assertTrue(w.gnome_banner.isHidden())
+        w._on_gnome_status("missing")                         # dismissed: stays hidden next time
+        self.assertTrue(w.gnome_banner.isHidden())
+        w.close()
 
 
 if __name__ == "__main__":

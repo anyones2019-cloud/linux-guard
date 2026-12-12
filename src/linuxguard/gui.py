@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QSizePolicy)
 
 from . import __version__, APP_NAME
-from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state,
+from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state, write_state,
                      downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS, donate_links)
-from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater
+from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray
 
 _STATUS = {"good": "#2e9d4f", "warn": "#d9822b", "bad": "#d64545", "muted": "#7a7a7a"}
 CURRENT_THEME = None
@@ -269,6 +269,7 @@ class ElidedLabel(QLabel):
 class Main(QMainWindow):
     update_found = Signal(object)      # a newer release (dict) or None, from the check thread
     instance_cmd = Signal(str)         # "show" from a second start of the program
+    gnome_status = Signal(str)         # result of the GNOME tray-extension check (1.0.9)
 
     def __init__(self, tray_only=False):
         super().__init__()
@@ -329,6 +330,24 @@ class Main(QMainWindow):
         self.banner.hide()
         restyle_banner(self.banner)
         v.addWidget(self.banner)
+
+        # GNOME hides tray icons unless the AppIndicator extension is installed: one button fixes that (1.0.9)
+        self.gnome_banner = QFrame()
+        self.gnome_banner.setFrameShape(QFrame.StyledPanel)
+        gl = QHBoxLayout(self.gnome_banner)
+        self.gnome_text = QLabel("<b>GNOME hides top-bar tray icons by default.</b> One click adds the missing piece "
+                                 "(the usual password window appears; no terminal needed).")
+        self.gnome_text.setWordWrap(True)
+        self.b_gnome_go = QPushButton("Enable top-bar tray icon")
+        self.b_gnome_no = QPushButton("Not now")
+        gl.addWidget(self.gnome_text, 1)
+        gl.addWidget(self.b_gnome_go)
+        gl.addWidget(self.b_gnome_no)
+        self.b_gnome_go.clicked.connect(self.on_gnome_tray)
+        self.b_gnome_no.clicked.connect(self.dismiss_gnome_banner)
+        self.gnome_banner.hide()
+        restyle_banner(self.gnome_banner)
+        v.addWidget(self.gnome_banner)
 
         cards = QHBoxLayout()
         self.c_sig, self.c_watch = Card("Virus signatures"), Card("Downloads watch")
@@ -403,6 +422,7 @@ class Main(QMainWindow):
         self.timer.start(30000)
         self.run_task("Getting ready", self._t_prepare)
         self.update_found.connect(self.show_update)
+        self.gnome_status.connect(self._on_gnome_status)
         self.instance_cmd.connect(self._on_instance_cmd)
         QTimer.singleShot(0, self._boot)
 
@@ -486,7 +506,54 @@ class Main(QMainWindow):
         else:
             self.tray = None
             if self.tray_only:               # nothing to show and no window wanted: exit without a word
+                if gnometray.is_gnome() and not os.environ.get("LG_NO_TRAY"):
+                    try:
+                        gnometray.auto_enable()      # the login-time tray start: just switch the extension on
+                    except Exception:
+                        pass
                 QApplication.quit()
+            else:
+                self._gnome_check()
+
+    # ---- GNOME top-bar tray (1.0.9)
+    def _gnome_check(self):
+        """No tray on GNOME: switch the AppIndicator extension on if it is installed but off, else offer to install it."""
+        if os.environ.get("LG_NO_TRAY") or not gnometray.is_gnome():
+            return
+        def run():
+            try:
+                self.gnome_status.emit(gnometray.auto_enable())
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_gnome_status(self, st):
+        if st == "missing" and not self.tray_only and not read_state("gnome_tray.json", {}).get("dismissed"):
+            self.gnome_banner.show()
+        elif st == "enabled":
+            self.gnome_banner.hide()
+
+    def dismiss_gnome_banner(self):
+        write_state("gnome_tray.json", {"dismissed": True})
+        self.gnome_banner.hide()
+
+    def on_gnome_tray(self):
+        if QMessageBox.question(self, APP_NAME, "Add the \"AppIndicator\" extension so Linux Guard's icon shows in the "
+                                "GNOME top bar?\n\nA password window will appear (the system's own, no terminal).") != QMessageBox.Yes:
+            return
+        self.run_task("Adding the top-bar tray icon", self._t_gnome_tray, after=self._after_gnome_tray)
+
+    def _t_gnome_tray(self, w):
+        w.say("Asking for permission to install " + gnometray.PACKAGE + " ...")
+        ok, msg = gnometray.install_extension()
+        self._gnome_ok, self._gnome_msg = ok, msg
+        return msg
+
+    def _after_gnome_tray(self):
+        ok, msg = getattr(self, "_gnome_ok", False), getattr(self, "_gnome_msg", "")
+        QMessageBox.information(self, APP_NAME, msg)
+        if ok:
+            self.gnome_banner.hide()
 
     def quit_app(self):
         self._quitting = True
@@ -709,10 +776,9 @@ class Main(QMainWindow):
         self.s_tauto = QCheckBox("Start the tray icon when I log in")
         self.s_tauto.setChecked(bool(cfg.get("tray_autostart", True)))
         tray.addRow("", self.s_tauto)
-        tnote = QLabel("No tray icon on GNOME? GNOME has no system tray of its own. Install the \"AppIndicator and "
-                       "KStatusNotifierItem Support\" extension (Ubuntu has it on already; Fedora: sudo dnf install "
-                       "gnome-shell-extension-appindicator, then enable it in Extensions). Without a tray Linux Guard "
-                       "simply works without the icon.")
+        tnote = QLabel("No tray icon on GNOME? GNOME hides tray icons unless the \"AppIndicator\" extension is on. Linux Guard "
+                       "switches it on if it is installed, or shows an \"Enable top-bar tray icon\" button on the main page "
+                       "if it is missing. Without a tray Linux Guard simply works without the icon.")
         tnote.setWordWrap(True)
         tnote.setStyleSheet(f"color: {GREY()}")
         tray.addRow("", tnote)
@@ -1286,6 +1352,7 @@ class Main(QMainWindow):
         if changed & {"appearance", "accent"}:
             apply_palette(QApplication.instance())
             restyle_banner(self.banner)
+            restyle_banner(self.gnome_banner)
             self.refresh_status()
             self.refresh_log()
         log_action("settings", detail=", ".join(f"{k}={new[k]}" for k in sorted(changed)) +
@@ -1779,6 +1846,7 @@ def main(tray_only=False):
         def _scheme_changed(*_a):
             apply_palette(app)
             restyle_banner(w.banner)
+            restyle_banner(w.gnome_banner)
             w.refresh_status()
             w.refresh_log()
         app.styleHints().colorSchemeChanged.connect(_scheme_changed)

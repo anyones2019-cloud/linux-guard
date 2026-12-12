@@ -1,6 +1,6 @@
 pkgbase = linux-guard-bin
 	pkgdesc = Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)
-	pkgver = 1.0.8
+	pkgver = 1.0.9
 	pkgrel = 1
 	url = https://github.com/anyones2019-cloud/linux-guard
 	arch = x86_64
@@ -25,12 +25,12 @@ pkgbase = linux-guard-bin
 	optdepends = xdg-desktop-portal: desktop portal (colour scheme, file dialogs)
 	provides = linux-guard
 	conflicts = linux-guard
-	noextract = Linux-Guard-1.0.8-x86_64.AppImage
+	noextract = Linux-Guard-1.0.9-x86_64.AppImage
 	options = !strip
 	options = !debug
-	source = Linux-Guard-1.0.8-x86_64.AppImage::https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.8/Linux-Guard-x86_64.AppImage
+	source = Linux-Guard-1.0.9-x86_64.AppImage::https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.9/Linux-Guard-x86_64.AppImage
 	source = linux-guard.sh
-	sha256sums = 0a420111f7c04373e1598946928c08ba630f8df40267b14be9918c5a5224f41f
+	sha256sums = dbb86a5e52d339a00e96f89accbf20c5e68221a66461d34730eb113d1580d34e
 	sha256sums = db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938
 
 pkgname = linux-guard-bin
