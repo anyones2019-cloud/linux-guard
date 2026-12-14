@@ -55,6 +55,25 @@ It only reads files while scanning. Clean files are never changed, moved or re-s
 You need an x86_64 Linux system that meets the Requirements below and, for the window, a
 desktop session.
 
+### New to Linux? The easy way
+
+1. Open the latest release on the [Releases page](https://github.com/anyones2019-cloud/linux-guard/releases/latest).
+2. Download these 6 files into your `Downloads` folder: `LG.part0`, `LG.part1`, `LG.part2`,
+   `LG.part3`, `SHA256SUMS` and `install.sh`. Keep them all together in `Downloads`.
+3. Open a terminal (Konsole on KDE, Terminal on GNOME) and paste this one line, then press Enter:
+
+   ```bash
+   LG_BASE=~/Downloads LG_PARTS=1 sh ~/Downloads/install.sh
+   ```
+
+   It checks the files are not damaged, joins the parts into the app and installs it.
+   No password is needed.
+4. When it asks `Start Linux Guard now? [Y/n]`, press Enter.
+5. From then on, just click the **Linux Guard** launcher in your application menu (or the
+   desktop shortcut). You do not need the terminal again.
+
+You can delete the 6 files from `Downloads` afterwards; the app has been copied to `~/Applications`.
+
 **One line** (downloads the latest release, checks it against the release's `SHA256SUMS`, then
 runs `install`; no root needed):
 
