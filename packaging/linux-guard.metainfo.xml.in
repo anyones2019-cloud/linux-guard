@@ -50,6 +50,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.10" date="2026-12-15">
+      <description>
+        <p>Update now no longer stops at "HTTP 403". When GitHub's release list refuses (its hourly limit for
+        computers without an account), Linux Guard reads the newest version from the public releases page, or uses the
+        release the update banner already found. The message now says plainly when GitHub is limiting requests, and
+        downloads are retried.</p>
+      </description>
+    </release>
     <release version="1.0.9" date="2026-12-12">
       <description>
         <p>On stock GNOME (Fedora Workstation) the tray icon can now be switched on without a terminal: Linux Guard

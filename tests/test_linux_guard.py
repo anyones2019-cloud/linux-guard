@@ -874,9 +874,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.9")
+        self.assertEqual(linuxguard.__version__, "1.0.10")
         lines = cli.status_lines()
-        self.assertIn("1.0.9", lines[0])
+        self.assertIn("1.0.10", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1754,7 +1754,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.9", txt)
+        self.assertIn("Linux Guard 1.0.10", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -2459,7 +2459,7 @@ class T112UpdateNotice(unittest.TestCase):
             except OSError:
                 pass
         self.u._checked_this_start = False
-        self.urls, self.api = [], {"tag_name": "v1.0.10", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.10"}
+        self.urls, self.api = [], {"tag_name": "v1.0.11", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.11"}
         self._get = self.u._http_get
         self._notify = self.u.notify
         self.pops = []
@@ -2497,15 +2497,15 @@ class T112UpdateNotice(unittest.TestCase):
 
     def test_newer_release_is_found_once_and_notified_once(self):
         a = self.u.check(notify_user=True)
-        self.assertEqual(a["version"], "1.0.10")
-        self.assertEqual(self.pops, ["Linux Guard 1.0.10 is out"])
+        self.assertEqual(a["version"], "1.0.11")
+        self.assertEqual(self.pops, ["Linux Guard 1.0.11 is out"])
         self.u._checked_this_start = False
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
-        self.api = {"tag_name": "v1.0.11"}
+        self.api = {"tag_name": "v1.0.12"}
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
-        self.assertIn("1.0.11", self.pops[1])
+        self.assertIn("1.0.12", self.pops[1])
         self.assertIn("is out", self.u.status_line())
 
     def test_once_a_day_and_once_per_start(self):
@@ -2558,7 +2558,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_status_shows_the_line_and_cli_setting(self):
         self.u.check()
         lines = cli.status_lines()
-        self.assertTrue(any("Update check" in l and "1.0.10 is out" in l for l in lines), lines)
+        self.assertTrue(any("Update check" in l and "1.0.11 is out" in l for l in lines), lines)
         rc, out = quiet(cli.main, ["settings", "update-check", "off"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(common.load_config()["update_check"])
@@ -2580,7 +2580,7 @@ class T112UpdateNotice(unittest.TestCase):
         old = os.environ.get("APPIMAGE")
         os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
         try:
-            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.10", "version": "1.0.10", "url": ""},
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.11", "version": "1.0.11", "url": ""},
                                       download=download, runner=runner, **kw)
         finally:
             if old is None:
@@ -2602,7 +2602,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(ran[0][0][1], "install")
         self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
         self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
-        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.10/") for c in calls))
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.11/") for c in calls))
 
     def test_self_update_bad_checksum_installs_nothing(self):
         download, _ = self._release(sums_ok=False)
@@ -2637,7 +2637,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_self_update_same_version_and_gearlever(self):
-        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.9", "version": "1.0.9", "url": ""})
+        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.10", "version": "1.0.10", "url": ""})
         self.assertTrue(ok)
         self.assertIn("newest", msg)
         old = watch.is_gearlever_managed
@@ -2672,7 +2672,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_self_update_check_option(self):
         rc, out = quiet(cli.main, ["self-update", "--check"])
         self.assertEqual(rc, 0)
-        self.assertIn("1.0.10 is out", out)
+        self.assertIn("1.0.11 is out", out)
 
     def test_verify_download_uses_sha256sum(self):
         d = Path(tempfile.mkdtemp())
@@ -2706,14 +2706,14 @@ class T113Tray(unittest.TestCase):
         old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
         self.assertEqual(tray.tray_state(old)[0], "sigs")
         self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
-        upd = {"version": "1.0.10", "tag": "v1.0.10", "url": ""}
+        upd = {"version": "1.0.11", "tag": "v1.0.11", "url": ""}
         self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
         self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
         threat = dict(fresh, quarantine=2)
         lvl, tip = tray.tray_state(threat, upd)
         self.assertEqual(lvl, "threat")
         self.assertIn("2 items in quarantine", tip)
-        self.assertIn("1.0.10", tip)
+        self.assertIn("1.0.11", tip)
         self.assertIn("Downloads watch is OFF", tray.tray_state(dict(fresh, watch=False))[1])
 
     def _window(self):
@@ -2748,7 +2748,7 @@ class T113Tray(unittest.TestCase):
         self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
         self.assertFalse(t.a_new.isVisible())
         t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
-                  {"version": "1.0.10", "tag": "v1.0.10", "url": ""})
+                  {"version": "1.0.11", "tag": "v1.0.11", "url": ""})
         self.assertTrue(t.a_new.isVisible())
         self.assertIn("Update available", t.a_new.text())
         self.assertIn("ON (turn off)", t.a_watch.text())
@@ -2784,9 +2784,9 @@ class T113Tray(unittest.TestCase):
         self._settle(app, w)
         self.assertFalse(w.banner.isVisible())
         w.show()
-        w.show_update({"version": "1.0.10", "tag": "v1.0.10", "url": ""})
+        w.show_update({"version": "1.0.11", "tag": "v1.0.11", "url": ""})
         self.assertTrue(w.banner.isVisible())
-        self.assertIn("1.0.10", w.banner_text.text())
+        self.assertIn("1.0.11", w.banner_text.text())
         w.show_update(None)
         self.assertFalse(w.banner.isVisible())
         cfg = common.load_config()
@@ -3232,6 +3232,84 @@ class T117GnomeTray(unittest.TestCase):
         w._on_gnome_status("missing")                         # dismissed: stays hidden next time
         self.assertTrue(w.gnome_banner.isHidden())
         w.close()
+
+
+import urllib.error  # noqa: E402
+
+
+class T1010UpdaterFallback(unittest.TestCase):
+    """1.0.10: the update check and Update now survive GitHub's API answering 403 / 429 (no network)."""
+
+    def setUp(self):
+        from linuxguard import updater
+        self.u = updater
+        self._get, self._page = updater._http_get, updater.fetch_latest_page
+        self.env = os.environ.pop("LG_NO_UPDATE_CHECK", None)
+        set_cfg()
+        try:
+            (common.STATE_DIR / "update_check.json").unlink()
+        except OSError:
+            pass
+
+    def tearDown(self):
+        self.u._http_get, self.u.fetch_latest_page = self._get, self._page
+        os.environ["LG_NO_UPDATE_CHECK"] = "1"
+        set_cfg()
+
+    def _forbidden(self, code=403):
+        def get(url, timeout=6, limit=0):
+            raise urllib.error.HTTPError(url, code, "rate limit exceeded", {}, None)
+        self.u._http_get = get
+
+    def test_403_and_429_fall_back_to_the_releases_page(self):
+        for code in (403, 429):
+            self._forbidden(code)
+            self.u.fetch_latest_page = lambda timeout=10: self.u._release_from_tag("v1.0.12")
+            rel = self.u.fetch_latest()
+            self.assertEqual(rel["version"], "1.0.12")
+            self.assertTrue(rel["url"].endswith("/releases/tag/v1.0.12"))
+
+    def test_403_with_no_fallback_gives_a_plain_message(self):
+        self._forbidden(403)
+        def nope(timeout=10):
+            raise OSError("offline")
+        self.u.fetch_latest_page = nope
+        with self.assertRaises(OSError) as cm:
+            self.u.fetch_latest()
+        self.assertIn("limiting requests", str(cm.exception))
+
+    def test_404_still_means_no_release(self):
+        self._forbidden(404)
+        self.u.fetch_latest_page = lambda timeout=10: self.fail("the page must not be asked for a 404")
+        self.assertIsNone(self.u.fetch_latest())
+
+    def test_self_update_uses_the_release_the_banner_found(self):
+        import subprocess as sp
+        self.u.write_state(self.u.STATE, {"tag": "v1.0.12", "version": "1.0.12", "url": ""})
+        def refused():
+            raise OSError("HTTP 403, GitHub is limiting requests for now")
+        seen = []
+        def download(url, dest, limit, progress=None):
+            seen.append(url)
+            raise OSError("stop here")
+        ok, msg = self.u.self_update(out=lambda *a: None, fetch=refused, download=download, runner=lambda a, e: sp.CompletedProcess(a, 0, "", ""))
+        self.assertFalse(ok)
+        self.assertTrue(seen and "/releases/download/v1.0.12/" in seen[0], seen)
+
+    def test_download_is_retried(self):
+        calls = []
+        def once(req, dest, limit, progress=None):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+            return 5
+        old, slept = self.u._download_once, self.u.time.sleep
+        self.u._download_once, self.u.time.sleep = once, lambda s: None
+        try:
+            self.assertEqual(self.u._download("https://example.invalid/x", "/dev/null", 10), 5)
+        finally:
+            self.u._download_once, self.u.time.sleep = old, slept
+        self.assertEqual(len(calls), 3)
 
 
 if __name__ == "__main__":

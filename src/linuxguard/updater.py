@@ -57,15 +57,62 @@ def _http_get(url, timeout=6, limit=API_MAX):
     return data
 
 
+def _release_from_tag(tag):
+    v = parse_version(tag)
+    if not v:
+        return None
+    tag = tag if tag.startswith("v") else "v" + tag
+    return {"tag": tag, "version": ".".join(map(str, v)),
+            "url": f"https://github.com/{OWNER}/{REPO}/releases/tag/{tag}"}
+
+
+def fetch_latest_page(timeout=10):
+    """Newest release from the public releases page, without the API.
+    https://github.com/<owner>/<repo>/releases/latest redirects to .../releases/tag/<tag>.
+    github.com pages are not counted against the API's 60-an-hour limit for computers without a token,
+    so this still works when the API answers 403 (rate limit) or 429."""
+    req = urllib.request.Request(RELEASES_PAGE, headers={"User-Agent": f"linux-guard/{__version__}",
+                                                        "Accept": "text/html"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        final = r.geturl()
+    prefix = f"https://github.com/{OWNER}/{REPO}/releases/tag/"
+    if not final.startswith(prefix):
+        return None
+    return _release_from_tag(final[len(prefix):].strip("/"))
+
+
+def _rate_limited(e):
+    """True for an HTTPError that is GitHub's rate limit (403 / 429)."""
+    if not isinstance(e, urllib.error.HTTPError) or e.code not in (403, 429):
+        return False
+    return True                              # a 403 / 429 from the API is a rate limit (or GitHub refusing)
+
+
 def fetch_latest(timeout=6):
     """The newest release as {'tag', 'version', 'url'}, or None (no release, odd answer).
-    Raises OSError / ValueError when the network or the answer is unusable."""
+    Raises OSError / ValueError when the network or the answer is unusable.
+    If the API refuses (403 / 429, rate limit) or fails, the public releases page is tried instead."""
+    api_err = None
     try:
         raw = _http_get(API_URL, timeout)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None                      # no release (yet)
-        raise OSError(f"HTTP {e.code}")      # 403 / 429 = rate limited, and so on
+        api_err = e
+    except (OSError, ValueError) as e:
+        api_err = e
+    if api_err is not None:
+        try:
+            rel = fetch_latest_page(max(timeout, 10))
+            if rel:
+                return rel
+        except Exception:
+            pass
+        if isinstance(api_err, urllib.error.HTTPError):
+            if _rate_limited(api_err):
+                raise OSError(f"HTTP {api_err.code}, GitHub is limiting requests for now")
+            raise OSError(f"HTTP {api_err.code}")
+        raise api_err
     j = json.loads(raw.decode("utf-8", "replace"))
     if not isinstance(j, dict) or j.get("draft") or j.get("prerelease"):
         return None
@@ -189,6 +236,24 @@ def verify_download(folder, name=APP_FILE, sums=SUMS_FILE):
 
 def _download(url, dest, limit, progress=None):
     req = urllib.request.Request(url, headers={"User-Agent": f"linux-guard/{__version__}"})
+    last = None
+    for attempt in range(3):
+        try:
+            return _download_once(req, dest, limit, progress)
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (403, 429, 500, 502, 503, 504) or attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            last = e
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+    raise last
+
+
+def _download_once(req, dest, limit, progress=None):
     done = 0
     with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
@@ -227,7 +292,19 @@ def self_update(out=print, progress=None, fetch=None, download=None, runner=None
         try:
             rel = rel or (fetch or fetch_latest)()
         except Exception as e:
-            return False, f"Could not reach GitHub ({e}). Check your internet connection and try again."
+            cached = None
+            try:
+                cached = available({**load_config(), "update_check": True})
+            except Exception:
+                cached = None
+            if cached and parse_version(cached.get("tag")):
+                rel = cached                  # the banner already found this release; downloads do not use the API
+                out(f"GitHub's release list could not be read ({e}); using Linux Guard {cached['version']}, found earlier.")
+            elif "limiting" in str(e) or "HTTP 403" in str(e) or "HTTP 429" in str(e):
+                return False, (f"GitHub is limiting requests from this internet connection for now (HTTP {403 if '403' in str(e) else 429}). "
+                               "This is usually temporary: wait about an hour and try again, or install the new version by hand.")
+            else:
+                return False, f"Could not reach GitHub ({e}). Check your internet connection and try again."
         if not rel:
             return False, "No release was found on GitHub."
         if not is_newer(rel["tag"]):
