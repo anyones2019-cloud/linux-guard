@@ -50,6 +50,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.11" date="2026-12-17">
+      <description>
+        <p>The window no longer stretches or jumps during scans. Long file paths are shortened in the middle, and the
+        "Virus signatures" card always shows its "Last refresh" line, so the cards no longer grow and push the
+        buttons down when the first refresh finishes.</p>
+      </description>
+    </release>
     <release version="1.0.10" date="2026-12-15">
       <description>
         <p>Update now no longer stops at "HTTP 403". When GitHub's release list refuses (its hourly limit for

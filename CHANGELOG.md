@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.11 - 2026-12-17
+
+**EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.0.11 HITS THE STREETS!**
+
+*A short edition: the scan window stays steady on every desktop, including Budgie. Everything in 1.0.10 (the
+"Update now" fix) and earlier is included.*
+
+**THE WINDOW STOPS STRETCHING AND JUMPING DURING SCANS!**
+A reader on an HP mini PC with Fedora Budgie saw the window stretch again while a scan was running, even on the
+latest version. The 1.0.8 fix still holds: the line that shows the file being scanned never asks for the width of
+its text, long paths are shortened in the middle ("/home/david/.../file.bin"), and the full path is in the
+tooltip, so long file paths no longer widen the window or the buttons.
+There was a second cause, up at the top of the window. When signatures had never been refreshed successfully, the
+"Virus signatures" card had no "Last refresh" line. The first successful refresh added that line, the card grew
+by one line (about 17 pixels), and every button and the scan area below jumped down - it looked as if the window
+was stretching. The card now always shows the "Last refresh" line, saying "not yet" until the first successful
+refresh, so the cards keep the same height before, during and after a scan. Quick scans and full scans were both
+checked, and a new test guards it.
+
 ## 1.0.10 - 2026-12-15
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.0.10 HITS THE STREETS!**

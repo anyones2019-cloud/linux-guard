@@ -1465,7 +1465,7 @@ class Main(QMainWindow):
                            f"ClamAV {sum(h['sigs'] for h in c.values()) / 1e6:.2f} M signatures, daily v{d.get('version')}"
                            f" ({when})" + (" + " + " + ".join(extra) if extra else "")
                            + ("\nAuto-update: on" if st["timer"] else "\nAuto-update: off")
-                           + (f"\nLast refresh: {engine._ago(info['last_ok'])}" if info.get("last_ok") else ""))
+                           + f"\nLast refresh: {engine._ago(info['last_ok']) if info.get('last_ok') else 'not yet'}")
         else:
             self.c_sig.set("Missing", RED(), "Press 'Update signatures'")
         cfg = st["cfg"]

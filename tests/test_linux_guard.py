@@ -874,9 +874,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.0.10")
+        self.assertEqual(linuxguard.__version__, "1.0.11")
         lines = cli.status_lines()
-        self.assertIn("1.0.10", lines[0])
+        self.assertIn("1.0.11", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1754,7 +1754,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.0.10", txt)
+        self.assertIn("Linux Guard 1.0.11", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -2459,7 +2459,7 @@ class T112UpdateNotice(unittest.TestCase):
             except OSError:
                 pass
         self.u._checked_this_start = False
-        self.urls, self.api = [], {"tag_name": "v1.0.11", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.11"}
+        self.urls, self.api = [], {"tag_name": "v1.0.12", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.0.12"}
         self._get = self.u._http_get
         self._notify = self.u.notify
         self.pops = []
@@ -2497,15 +2497,15 @@ class T112UpdateNotice(unittest.TestCase):
 
     def test_newer_release_is_found_once_and_notified_once(self):
         a = self.u.check(notify_user=True)
-        self.assertEqual(a["version"], "1.0.11")
-        self.assertEqual(self.pops, ["Linux Guard 1.0.11 is out"])
+        self.assertEqual(a["version"], "1.0.12")
+        self.assertEqual(self.pops, ["Linux Guard 1.0.12 is out"])
         self.u._checked_this_start = False
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
-        self.api = {"tag_name": "v1.0.12"}
+        self.api = {"tag_name": "v1.0.13"}
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
-        self.assertIn("1.0.12", self.pops[1])
+        self.assertIn("1.0.13", self.pops[1])
         self.assertIn("is out", self.u.status_line())
 
     def test_once_a_day_and_once_per_start(self):
@@ -2558,7 +2558,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_status_shows_the_line_and_cli_setting(self):
         self.u.check()
         lines = cli.status_lines()
-        self.assertTrue(any("Update check" in l and "1.0.11 is out" in l for l in lines), lines)
+        self.assertTrue(any("Update check" in l and "1.0.12 is out" in l for l in lines), lines)
         rc, out = quiet(cli.main, ["settings", "update-check", "off"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(common.load_config()["update_check"])
@@ -2580,7 +2580,7 @@ class T112UpdateNotice(unittest.TestCase):
         old = os.environ.get("APPIMAGE")
         os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
         try:
-            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.11", "version": "1.0.11", "url": ""},
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.0.12", "version": "1.0.12", "url": ""},
                                       download=download, runner=runner, **kw)
         finally:
             if old is None:
@@ -2602,7 +2602,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(ran[0][0][1], "install")
         self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
         self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
-        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.11/") for c in calls))
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.0.12/") for c in calls))
 
     def test_self_update_bad_checksum_installs_nothing(self):
         download, _ = self._release(sums_ok=False)
@@ -2637,7 +2637,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_self_update_same_version_and_gearlever(self):
-        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.10", "version": "1.0.10", "url": ""})
+        ok, msg = self.u.self_update(out=lambda *a: None, runner=lambda a, e: None, fetch=lambda: {"tag": "v1.0.11", "version": "1.0.11", "url": ""})
         self.assertTrue(ok)
         self.assertIn("newest", msg)
         old = watch.is_gearlever_managed
@@ -2672,7 +2672,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_self_update_check_option(self):
         rc, out = quiet(cli.main, ["self-update", "--check"])
         self.assertEqual(rc, 0)
-        self.assertIn("1.0.11 is out", out)
+        self.assertIn("1.0.12 is out", out)
 
     def test_verify_download_uses_sha256sum(self):
         d = Path(tempfile.mkdtemp())
@@ -2706,14 +2706,14 @@ class T113Tray(unittest.TestCase):
         old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
         self.assertEqual(tray.tray_state(old)[0], "sigs")
         self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
-        upd = {"version": "1.0.11", "tag": "v1.0.11", "url": ""}
+        upd = {"version": "1.0.12", "tag": "v1.0.12", "url": ""}
         self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
         self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
         threat = dict(fresh, quarantine=2)
         lvl, tip = tray.tray_state(threat, upd)
         self.assertEqual(lvl, "threat")
         self.assertIn("2 items in quarantine", tip)
-        self.assertIn("1.0.11", tip)
+        self.assertIn("1.0.12", tip)
         self.assertIn("Downloads watch is OFF", tray.tray_state(dict(fresh, watch=False))[1])
 
     def _window(self):
@@ -2748,7 +2748,7 @@ class T113Tray(unittest.TestCase):
         self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
         self.assertFalse(t.a_new.isVisible())
         t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
-                  {"version": "1.0.11", "tag": "v1.0.11", "url": ""})
+                  {"version": "1.0.12", "tag": "v1.0.12", "url": ""})
         self.assertTrue(t.a_new.isVisible())
         self.assertIn("Update available", t.a_new.text())
         self.assertIn("ON (turn off)", t.a_watch.text())
@@ -2784,9 +2784,9 @@ class T113Tray(unittest.TestCase):
         self._settle(app, w)
         self.assertFalse(w.banner.isVisible())
         w.show()
-        w.show_update({"version": "1.0.11", "tag": "v1.0.11", "url": ""})
+        w.show_update({"version": "1.0.12", "tag": "v1.0.12", "url": ""})
         self.assertTrue(w.banner.isVisible())
-        self.assertIn("1.0.11", w.banner_text.text())
+        self.assertIn("1.0.12", w.banner_text.text())
         w.show_update(None)
         self.assertFalse(w.banner.isVisible())
         cfg = common.load_config()
@@ -2917,6 +2917,70 @@ class T114ElidedProgress(unittest.TestCase):
             app.processEvents()
             time.sleep(0.02)
         self.assertIn("/f/49", w.p_label.fullText())
+        w.timer.stop()
+        w.close()
+
+
+class T116SteadyCards(unittest.TestCase):
+    """1.0.11: a status refresh during a scan (the signatures card gaining its "Last refresh" time) must not
+    make the cards taller and push the buttons and the scan area down."""
+
+    def test_last_refresh_line_never_changes_the_card_height(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        w = gui.Main()
+        w.resize(1040, 760)
+        w.show()
+        deadline = time.time() + 30
+        while w.worker and w.worker.isRunning() and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.05)
+        while w.status_worker and w.status_worker.isRunning():
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+        if not w.state.get("info", {}).get("clamav"):
+            w.timer.stop()
+            w.close()
+            self.skipTest("no virus signatures installed")
+
+        def apply(last_ok):
+            st = dict(w.state)
+            st["info"] = dict(st["info"], last_ok=last_ok)
+            w.apply_status(st)
+            for _ in range(5):
+                app.processEvents()
+
+        seen = set()
+        for width in (1040, 800):
+            w.resize(width, 760)
+            for _ in range(5):
+                app.processEvents()
+            for last_ok in (None, time.time(), None, time.time() - 7200):
+                apply(last_ok)
+                seen.add((width, w.c_sig.height(), w.tabs.y(), w.width(), w.height()))
+                if last_ok is None:
+                    self.assertIn("Last refresh: not yet", w.c_sig.detail.text())
+                else:
+                    self.assertIn("Last refresh:", w.c_sig.detail.text())
+            heights = {h for wd, h, y, ww, wh in seen if wd == width}
+            ys = {y for wd, h, y, ww, wh in seen if wd == width}
+            self.assertEqual(len(heights), 1, seen)
+            self.assertEqual(len(ys), 1, seen)
+        # long file paths during the scan still never widen the content (the 1.0.8 fix)
+        w.resize(1040, 760)
+        app.processEvents()
+        before = (w.width(), w.p_label.width(), w.tabs.width())
+        for i in range(10):
+            w.on_progress("ClamAV", i, 100, "/home/david/" + "very long folder/" * 12 + "file.bin")
+            w._flush_progress()
+            app.processEvents()
+        self.assertEqual((w.width(), w.p_label.width(), w.tabs.width()), before)
         w.timer.stop()
         w.close()
 
@@ -3264,10 +3328,10 @@ class T1010UpdaterFallback(unittest.TestCase):
     def test_403_and_429_fall_back_to_the_releases_page(self):
         for code in (403, 429):
             self._forbidden(code)
-            self.u.fetch_latest_page = lambda timeout=10: self.u._release_from_tag("v1.0.12")
+            self.u.fetch_latest_page = lambda timeout=10: self.u._release_from_tag("v1.0.13")
             rel = self.u.fetch_latest()
-            self.assertEqual(rel["version"], "1.0.12")
-            self.assertTrue(rel["url"].endswith("/releases/tag/v1.0.12"))
+            self.assertEqual(rel["version"], "1.0.13")
+            self.assertTrue(rel["url"].endswith("/releases/tag/v1.0.13"))
 
     def test_403_with_no_fallback_gives_a_plain_message(self):
         self._forbidden(403)
@@ -3285,7 +3349,7 @@ class T1010UpdaterFallback(unittest.TestCase):
 
     def test_self_update_uses_the_release_the_banner_found(self):
         import subprocess as sp
-        self.u.write_state(self.u.STATE, {"tag": "v1.0.12", "version": "1.0.12", "url": ""})
+        self.u.write_state(self.u.STATE, {"tag": "v1.0.13", "version": "1.0.13", "url": ""})
         def refused():
             raise OSError("HTTP 403, GitHub is limiting requests for now")
         seen = []
@@ -3294,7 +3358,7 @@ class T1010UpdaterFallback(unittest.TestCase):
             raise OSError("stop here")
         ok, msg = self.u.self_update(out=lambda *a: None, fetch=refused, download=download, runner=lambda a, e: sp.CompletedProcess(a, 0, "", ""))
         self.assertFalse(ok)
-        self.assertTrue(seen and "/releases/download/v1.0.12/" in seen[0], seen)
+        self.assertTrue(seen and "/releases/download/v1.0.13/" in seen[0], seen)
 
     def test_download_is_retried(self):
         calls = []
