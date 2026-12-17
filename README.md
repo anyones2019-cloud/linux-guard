@@ -1,5 +1,16 @@
 # Linux Guard
 
+## ⬇️ [Download Linux Guard (AppImage)](https://github.com/anyones2019-cloud/linux-guard/releases/latest/download/Linux-Guard-x86_64.AppImage)
+
+This link always gets the newest version. After it downloads, right-click the file, open
+**Properties**, tick **Allow executing file as program** (or **Executable**), then double-click it.
+
+Prefer the terminal? This one line downloads and installs it for you:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/anyones2019-cloud/linux-guard/main/install.sh | sh
+```
+
 Linux Guard is a small desktop program for scanning for malware on Linux. It puts a window
 and a few command line tools around the ClamAV scanner, watches your Downloads folder, checks
 attachments in mail stored on your computer, and can switch the firewall (firewalld or ufw) to a
