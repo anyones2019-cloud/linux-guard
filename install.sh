@@ -32,7 +32,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 check() {   # check FILE NAME_IN_SUMS
-    line=$(grep "  $2\$" "$TMP/SHA256SUMS" | head -n 1) || return 1
+    line=$(sed 's|  \./|  |' "$TMP/SHA256SUMS" | grep "  $2\$" | head -n 1) || return 1
     [ -n "$line" ] || return 1
     ( cd "$TMP" && printf '%s\n' "$line" | sed "s|  $2\$|  $1|" | sha256sum -c - ) >/dev/null 2>&1
 }
