@@ -6,7 +6,7 @@ import json, os, shutil, time
 from pathlib import Path
 
 from .common import HOME, run, downloads_dir
-from . import engine, firewall, watch
+from . import engine, firewall, watch, pkgscan
 
 HIDING_PLACES = [HOME / ".config/autostart", HOME / ".local/bin", HOME / "bin", HOME / ".config/systemd/user",
                  HOME / ".local/share/applications", HOME / ".bashrc", HOME / ".bash_profile", HOME / ".profile",
@@ -110,6 +110,16 @@ def run_checkup(out=print, scan=True, progress=None):
         out("  [INFO] Programs accepting connections from your network (the firewall decides who can reach them):")
         for proto, port, prog in ports:
             out(f"           {proto} port {port}: {prog}")
+    try:
+        pk = pkgscan.audit_all()
+        hi, me = len(pk.high), len(pk.medium)
+        if hi or me:
+            bad(f"Package Guard: {hi} high and {me} medium warning(s) in package recipes / Flatpak / Snap "
+                "permissions - run: linux-guard packages")
+        else:
+            ok(f"Package Guard: nothing suspicious in {len(pk.checked)} package recipe(s) / Flatpak / Snap item(s)")
+    except Exception as ex:          # never let the package audit break the check-up
+        out(f"  [INFO] Package Guard could not run ({type(ex).__name__}).")
     items = autostart_items()
     if items:
         out("  [INFO] Things that start automatically when you log in (check you recognise them):")

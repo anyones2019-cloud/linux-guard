@@ -8,7 +8,7 @@ from . import __version__, APP_NAME, theme
 from .common import (ensure_dirs, load_config, save_config, delete_label, DELETE_CHOICES, read_log, read_state,
                      downloads_dir, watch_dirs, log_action, notify, write_state, valid_time, DATA, HOME, SCHEDULES,
                      WEEKDAYS)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media, updater
+from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media, updater, pkgscan
 
 EXE = "Linux-Guard-x86_64.AppImage"
 LAST_TEST_DETS = []
@@ -337,6 +337,25 @@ def cmd_firewall(action, steam_lan=None):
         say(msg)
         return 0 if ok else 1
     return 2
+
+
+def cmd_packages():
+    """Package Guard: screen cached AUR recipes and audit installed Flatpak apps and snaps."""
+    rep = pkgscan.audit_all()
+    for ln in pkgscan.report_lines(rep, "Package Guard: AUR build recipes, Flatpak apps and Snap packages"):
+        say(ln)
+    log_action("packages", detail=f"{len(rep.high)} high, {len(rep.medium)} medium, {len(rep.checked)} checked")
+    return 1 if rep.high else 0
+
+
+def cmd_scan_pkg(path):
+    """Package Guard: screen a PKGBUILD / .install file (or a folder holding them) before building."""
+    rep = pkgscan.scan_pkgbuild_file(path)
+    for ln in pkgscan.report_lines(rep, f"Package Guard: screening {path}"):
+        say(ln)
+    if not rep.checked:
+        return 2
+    return 1 if rep.high else 0
 
 
 def cmd_checkup(no_update=False):
@@ -1075,6 +1094,9 @@ def main(argv=None):
     gc.add_argument("--screenshot", metavar="FILE.png")
     rb = sub.add_parser("report-bug", help="open the bug report form and print the details to paste into it")
     rb.add_argument("--no-browser", action="store_true", help="only print, don't open the web page")
+    sub.add_parser("packages", help="Package Guard: screen cached AUR recipes, audit Flatpak and Snap permissions")
+    sp = sub.add_parser("scan-pkg", help="Package Guard: screen a PKGBUILD or .install file (or folder) before building")
+    sp.add_argument("path", help="PKGBUILD, .install file, or a folder that holds them")
     sub.add_parser("version")
     a = p.parse_args(argv)
     c = a.cmd
@@ -1121,6 +1143,10 @@ def main(argv=None):
             return cmd_firewall(a.action, True if a.steam_lan else None)
         if c == "checkup":
             return cmd_checkup(a.no_update)
+        if c == "packages":
+            return cmd_packages()
+        if c == "scan-pkg":
+            return cmd_scan_pkg(a.path)
         if c == "startup":
             return cmd_startup()
         if c == "test":

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 - 2026-12-27
+
+**EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.1.0 HITS THE STREETS WITH PACKAGE GUARD!**
+
+**PACKAGE GUARD CHECKS YOUR PACKAGES BEFORE THEY CHECK YOU!**
+Package Guard reads AUR build recipes (PKGBUILD and .install files) in the caches of yay, paru, pikaur, aura and
+trizen, and warns in plain English about downloads that run straight away, hidden (base64) code, Tor .onion
+addresses, secret-stealing tricks, reverse shells, start-up tricks and look-alike names of AUR helpers.
+It also audits installed Flatpak apps (host, home, ~/.ssh access, the Flatpak sandbox-escape permission) and
+Snap packages (classic confinement and risky interfaces). Nothing is built, installed or changed.
+
+**HARMLESS ATTACK-PATTERN TEST BENCH!**
+A new test bench checks Package Guard against harmless mock copies of these patterns, and checks that a clean
+recipe raises no false alarm.
+
 ## 1.0.11 - 2026-12-17
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.0.11 HITS THE STREETS!**

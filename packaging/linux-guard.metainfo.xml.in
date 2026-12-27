@@ -50,6 +50,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-27">
+      <description>
+        <p>Package Guard: screens AUR build recipes (PKGBUILD and .install files) for suspicious commands, and
+        audits the permissions of installed Flatpak apps and Snap packages. Available as the Package Guard
+        button and tab in the window, and as "linux-guard packages" and "linux-guard scan-pkg".</p>
+      </description>
+    </release>
     <release version="1.0.11" date="2026-12-17">
       <description>
         <p>The window no longer stretches or jumps during scans. Long file paths are shortened in the middle, and the

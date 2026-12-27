@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from . import __version__, APP_NAME
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state, write_state,
                      downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS, donate_links)
-from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray
+from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray, pkgscan
 
 _STATUS = {"good": "#2e9d4f", "warn": "#d9822b", "bad": "#d64545", "muted": "#7a7a7a"}
 CURRENT_THEME = None
@@ -370,10 +370,12 @@ class Main(QMainWindow):
         self.b_test = big_button("Self-test (EICAR)", "tools-check-spelling",
                                  "Prove detection works with the harmless EICAR test file")
         self.b_uninst = big_button("Uninstall...", "edit-delete", "Remove Linux Guard from this computer")
+        self.b_pkg = big_button("Package Guard", "system-software-install",
+                                "Screen cached AUR build recipes (PKGBUILD) and audit Flatpak and Snap permissions")
         self.b_bug = big_button("Report a bug...", "tools-report-bug",
                                 "Open the bug report form on GitHub and copy the details it needs")
         btns = [self.b_file, self.b_folder, self.b_quick, self.b_full, self.b_update, self.b_watch, self.b_email,
-                self.b_fw, self.b_check, self.b_test, self.b_bug, self.b_uninst]
+                self.b_fw, self.b_check, self.b_test, self.b_pkg, self.b_bug, self.b_uninst]
         for i, b in enumerate(btns):
             grid.addWidget(b, i // 4, i % 4)
         for b in btns:
@@ -401,6 +403,7 @@ class Main(QMainWindow):
         self._build_scan_tab()
         self._build_quarantine_tab()
         self._build_log_tab()
+        self._build_packages_tab()
         self._build_settings_tab()
         self.statusBar().showMessage(f"{APP_NAME} {__version__}")
 
@@ -416,6 +419,7 @@ class Main(QMainWindow):
         self.b_test.clicked.connect(self.on_test)
         self.b_uninst.clicked.connect(self.on_uninstall)
         self.b_bug.clicked.connect(self.on_report_bug)
+        self.b_pkg.clicked.connect(self.on_packages)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_status)
@@ -620,6 +624,55 @@ class Main(QMainWindow):
         r.addWidget(b)
         lay.addLayout(r)
         self.tabs.addTab(w, "Activity log")
+
+    def _build_packages_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        info = QLabel("Package Guard reads AUR build recipes (PKGBUILD / .install) in the yay, paru, pikaur, aura and "
+                      "trizen caches, and the permissions of installed Flatpak apps and Snap packages. It never builds, "
+                      "installs or changes anything. A warning is a reason to look closely, not proof of malware.")
+        info.setWordWrap(True)                         # wrapped, so it never widens the window
+        lay.addWidget(info)
+        self.pkg_summary = ElidedLabel("Not checked yet. Press 'Package Guard', or screen one recipe below.")
+        lay.addWidget(self.pkg_summary)
+        self.pkg_table = table(["Level", "Check", "Where", "Why it matters"])
+        self.pkg_table.horizontalHeader().resizeSection(0, 70)
+        self.pkg_table.horizontalHeader().resizeSection(1, 150)
+        self.pkg_table.horizontalHeader().resizeSection(2, 300)
+        lay.addWidget(self.pkg_table, 1)
+        row = QHBoxLayout()
+        self.b_pkg_file = QPushButton("Screen a PKGBUILD...")
+        self.b_pkg_file.setToolTip("Pick a PKGBUILD or .install file to screen before building it")
+        self.b_pkg_file.clicked.connect(self.on_scan_pkg_file)
+        self.b_pkg_folder = QPushButton("Screen a recipe folder...")
+        self.b_pkg_folder.setToolTip("Pick a folder with an AUR recipe (PKGBUILD and .install files)")
+        self.b_pkg_folder.clicked.connect(self.on_scan_pkg_folder)
+        row.addWidget(self.b_pkg_file)
+        row.addWidget(self.b_pkg_folder)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._pkg_rep = None
+        self.tabs.addTab(w, "Package Guard")
+
+    def _show_pkg_report(self, title):
+        rep = self._pkg_rep
+        if rep is None:
+            return
+        self.pkg_table.setRowCount(0)
+        order = {pkgscan.HIGH: 0, pkgscan.MEDIUM: 1, pkgscan.INFO: 2}
+        colors = {pkgscan.HIGH: RED(), pkgscan.MEDIUM: ORANGE(), pkgscan.INFO: GREY()}
+        for f in sorted(rep.findings, key=lambda f: order.get(f.severity, 3)):
+            where = f.where + (f":{f.line}" if f.line else "")
+            r = add_row(self.pkg_table, [f.severity.upper(), f.category, where, f.why], colors.get(f.severity))
+            if f.text:
+                self.pkg_table.item(r, 3).setToolTip(f.why + "\n\n" + f.text)
+        hi, me = len(rep.high), len(rep.medium)
+        msg = (f"{title}: nothing suspicious found ({len(rep.checked)} item(s) checked)." if not hi and not me else
+               f"{title}: {hi} high and {me} medium warning(s) in {len(rep.checked)} item(s) checked.")
+        if rep.notes:
+            msg += "  " + " ".join(rep.notes)
+        self.pkg_summary.setText(msg)
+        self.tabs.setCurrentWidget(self.pkg_table.parentWidget())
 
     def _build_settings_tab(self):
         w = QWidget()
@@ -1228,6 +1281,38 @@ class Main(QMainWindow):
     def on_test(self):
         self._last_dets = []
         self.run_task("Self-test with EICAR", self._t_test, after=lambda: self.show_detections(self._last_dets))
+
+    def _t_packages(self, w):
+        self._pkg_rep = pkgscan.audit_all()
+        for ln in pkgscan.report_lines(self._pkg_rep, "Package Guard"):
+            w.say(ln)
+        rep = self._pkg_rep
+        return f"Package Guard: {len(rep.high)} high, {len(rep.medium)} medium warning(s)."
+
+    def _t_scan_pkg(self, w, path):
+        self._pkg_rep = pkgscan.scan_pkgbuild_file(path)
+        for ln in pkgscan.report_lines(self._pkg_rep, f"Package Guard: {path}"):
+            w.say(ln)
+        rep = self._pkg_rep
+        return f"Package Guard: {len(rep.high)} high, {len(rep.medium)} medium warning(s) in {path}"
+
+    def on_packages(self):
+        self._pkg_rep = None
+        self.run_task("Package Guard", self._t_packages, after=lambda: self._show_pkg_report("Package Guard"))
+
+    def on_scan_pkg_file(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a PKGBUILD or .install file", str(HOME), "Recipes (PKGBUILD *.install);;All files (*)")
+        if f:
+            self._pkg_rep = None
+            self.run_task("Screening a package recipe", self._t_scan_pkg, f,
+                          after=lambda: self._show_pkg_report("Recipe screen"))
+
+    def on_scan_pkg_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Choose a folder with an AUR recipe", str(HOME))
+        if d:
+            self._pkg_rep = None
+            self.run_task("Screening a package recipe", self._t_scan_pkg, d,
+                          after=lambda: self._show_pkg_report("Recipe screen"))
 
     def on_report_bug(self):
         txt = cli.bug_report_text()
