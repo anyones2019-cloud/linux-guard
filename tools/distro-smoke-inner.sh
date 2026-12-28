@@ -43,10 +43,15 @@ if [ "${LG_SMOKE_NO_INSTALL:-0}" != 1 ]; then
     opensuse-tumbleweed|opensuse*)
       sed -i 's#http://download.opensuse.org#https://download.opensuse.org#;s#http://codecs.opensuse.org#https://codecs.opensuse.org#' \
         /etc/zypp/repos.d/*.repo 2>/dev/null
-      zypper -q -n --gpg-auto-import-keys refresh >/dev/null 2>&1
-      zypper -q -n install --no-recommends Mesa-libGL1 Mesa-libEGL1 fontconfig libfreetype6 libdbus-1-3 \
-        libglib-2_0-0 libgthread-2_0-0 libX11-6 libX11-xcb1 libxcb1 \
-        libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 xvfb-run >/dev/null 2>&1 || echo "note: some packages did not install" ;;
+      zypper -n --gpg-auto-import-keys refresh >/dev/null 2>&1 || zypper -n --gpg-auto-import-keys refresh >/dev/null 2>&1 || true
+      SUSE_PKGS="Mesa-libGL1 Mesa-libEGL1 fontconfig libfreetype6 libdbus-1-3 libglib-2_0-0 libgthread-2_0-0 libX11-6 libX11-xcb1 libxcb1 libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 xvfb-run"
+      if ! zypper -q -n install --no-recommends $SUSE_PKGS >/tmp/zypper.log 2>&1; then
+        echo "note: batch zypper install failed, retrying individually"
+        tail -n 5 /tmp/zypper.log || true
+        for pkg in $SUSE_PKGS; do
+          zypper -q -n install --no-recommends "$pkg" >/dev/null 2>&1 || echo "note: could not install $pkg"
+        done
+      fi ;;
     alpine) echo "note: Alpine uses musl libc; the AppImage needs glibc, so failures are expected here" ;;
   esac
 fi
