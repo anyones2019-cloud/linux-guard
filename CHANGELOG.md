@@ -7,8 +7,10 @@
 **OUTBOUND WATCH SEES EVERY PROGRAM HEAD FOR THE INTERNET!**
 The new Outbound Watch tab shows All programs and Games, with friendly names, icons, plain-English descriptions
 and categories. It finds games from Steam, Heroic, Lutris, Faugus, Bottles, GOG, EA, RSI and other places,
-and you can add a missing game yourself. An optional background watch records new destinations and warns
-about a short list of documented telemetry destinations.
+and you can add a missing game yourself. A monitor-only background watch now turns on by itself at install or the first start after an upgrade;
+switch it off and it stays off! It records new destinations and warns about a short list of documented telemetry
+destinations. Notifications tell you in plain English which program is calling and where, with buttons for
+Details, Grant, Block and Keep watching. Outbound Control stays off until you turn it on.
 
 **OPTIONAL OUTBOUND CONTROL KEEPS CHOSEN PROGRAMS OFFLINE!**
 Choose Granted, Blocked or Auto / watch for each program. System updates and core services are Granted by

@@ -440,6 +440,12 @@ def status_lines():
                                          if cfg.get("update_before_scan", True) else "OFF"))
     L.append(f"  Downloads watch  : {'ON' if watch.watch_is_on() else 'OFF'}  ({', '.join(map(str, watch_dirs(cfg)))})")
     L.append(f"  Auto-updates     : {'ON (every 6 hours)' if watch.timer_is_on() else 'OFF'}")
+    from . import outbound, outbound_control
+    L.append("  Outbound Watch   : " + outbound.service_summary())
+    if outbound_control.installed():
+        L.append("  Outbound Control : " + outbound_control.status_lines()[0].replace("Outbound Control: ", ""))
+    else:
+        L.append("  Outbound Control : OFF (optional blocking)")
     sched = watch.schedule_text(cfg)
     L.append("  Scheduled scan   : " + ("OFF" if sched == "off" else
                                        sched + ("" if watch.schedule_is_on() else "  (timer not running - run: schedule apply)")))
@@ -1128,8 +1134,14 @@ def main(argv=None):
     try:
         readonly_outbound = c == "outbound" and a.action in (
             "list", "report", "status", "games", "programs", "lookup", "lists")
+        first_run = c in ("gui", "tray") or (c is None and bool(os.environ.get("WAYLAND_DISPLAY") or
+                                                                  os.environ.get("DISPLAY")))
         if c not in ("uninstall", "install", "version") and not readonly_outbound:
-            desktop.reconcile()           # drop a duplicate menu entry / re-point services after a move
+            # drop a duplicate menu entry / re-point services after a move
+            desktop.reconcile(first_run=first_run,
+                              enable_outbound=not (c == "outbound" and a.action == "off"))
+        elif readonly_outbound:
+            desktop.enable_outbound_after_upgrade()
         gui_start = c in ("gui", "tray") or (c is None and (os.environ.get("WAYLAND_DISPLAY") or
                                                            os.environ.get("DISPLAY")))
         background = c in ("watch-run", "media-run", "outbound-run", "scheduled-scan", "startup", "gui-check")
@@ -1218,6 +1230,17 @@ def main(argv=None):
         if c == "install-desktop":
             for x in desktop.install_desktop(desktop_icon=not a.no_desktop_icon):
                 say("Added " + x)
+            from . import outbound
+            try:
+                _, msg = outbound.enable_default(exe=watch.exe_for_units())
+            except (RuntimeError, OSError) as e:
+                msg = str(e)
+            state, _ = outbound.service_status()
+            if msg and state != "ON":
+                say("Outbound Watch (background, monitor only): could not be turned on: " + msg)
+            else:
+                say("Outbound Watch (background, monitor only): " + state)
+            say("Outbound Control (blocking) was not changed by install-desktop.")
             return 0
         if c == "uninstall":
             return cmd_uninstall(a.purge, a.remove_app, a.keep_firewall, a.yes)

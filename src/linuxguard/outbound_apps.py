@@ -385,7 +385,9 @@ def classify_process(p, catalog, apps=None):
         if g.get("vr") and kind == "game":
             desc = f"Virtual reality game ({labels})."
         return _result(g["id"], g["name"], GAMES, desc, meta.get("icon", ""),
-                       detail=fp or unit)
+                       detail=fp or unit, store=G.clean(g.get("store") or ""),
+                       source=G.clean(g.get("source") or "") if g.get("source") != g.get("store") else "",
+                       kind=kind or "game")
 
     if fp:
         meta = apps.find(fp) or {}

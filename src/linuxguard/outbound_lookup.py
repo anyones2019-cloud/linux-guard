@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
-"""Look up one destination, only when the user asks. Public RDAP registries; no API key or account."""
+"""Look up destination owners. Public RDAP registries; no API key or account."""
 import ipaddress, json, re, urllib.error, urllib.parse, urllib.request
 
 from . import outbound

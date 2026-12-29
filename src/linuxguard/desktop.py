@@ -412,12 +412,27 @@ def install(out=print):
     out("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
     if was_watching:
         watch.systemctl("restart", watch.WATCH_UNIT)
+    from . import outbound
+    try:
+        started, msg = outbound.enable_default(exe=dst)
+    except (RuntimeError, OSError) as e:
+        started, msg = False, str(e)
     watch_outbound = watch.UNIT_DIR / watch.OUTBOUND_UNIT
-    if watch_outbound.exists() and watch.unit_state(watch.OUTBOUND_UNIT)[1] == "enabled":
-        from . import outbound
+    if not started and watch_outbound.exists() and watch.unit_state(watch.OUTBOUND_UNIT)[1] == "enabled":
         watch_outbound.write_text(outbound.unit_text(dst))
         watch.systemctl("daemon-reload")
         watch.systemctl("restart", watch.OUTBOUND_UNIT)
+    watch_state, _ = outbound.service_status()
+    if msg and watch_state != "ON":
+        out("Outbound Watch (background, monitor only): could not be turned on: " + msg +
+            ". Turn it on later with: linux-guard outbound on")
+    elif watch_state == "ON":
+        out("Outbound Watch (background, monitor only): ON. Turn it off with: linux-guard outbound off")
+    else:
+        out("Outbound Watch (background, monitor only): OFF. Turn it on with: linux-guard outbound on")
+    out("Outbound Control (blocking): " + ("unchanged; check with: linux-guard outbound control status"
+                                           if _outbound_control_installed() else
+                                           "OFF (optional; install does not turn blocking on)."))
     cfg = load_config()
     if watch.media_wanted(cfg):
         ok, msg = watch.media_on()
@@ -444,7 +459,7 @@ def gearlever_linux_guard_entry():
     return None
 
 
-def reconcile():
+def reconcile(first_run=False, enable_outbound=True):
     """Cheap clean-up on every start. Never raises.
     - if Gear Lever made its own menu entry for this file, remove ours (no duplicates);
     - if the background services point at a file that no longer exists (renamed/moved by Gear Lever or an
@@ -472,6 +487,8 @@ def reconcile():
             if install_launcher(cur):
                 log_action("launcher", detail=str(LAUNCHER))
         _enable_media_after_upgrade()
+        if enable_outbound:
+            enable_outbound_after_upgrade(cur, first_run=first_run)
         if AUTOSTART_FILE.exists() and (str(cur) == str(watch.INSTALL_PATH) or watch.is_gearlever_managed(cur)):
             tray_autostart_on(cur)            # still points at the file we run from
         elif not AUTOSTART_FILE.exists() and not read_state("tray_autostart.json") and (
@@ -492,6 +509,36 @@ def reconcile():
     except Exception as e:
         try:
             log_action("reconcile-error", detail=str(e))
+        except Exception:
+            pass
+
+
+def _outbound_control_installed():
+    from . import outbound_control
+    return outbound_control.installed()
+
+
+def enable_outbound_after_upgrade(cur=None, first_run=False):
+    """Once, when an installed AppImage starts after a new install or an upgrade from 1.1.0. Never raises."""
+    try:
+        cur = cur or appimage_path()
+        if not cur or not Path(cur).exists():
+            return
+        installed = (first_run or str(cur) == str(watch.INSTALL_PATH) or watch.is_gearlever_managed(cur)
+                     or DESKTOP_FILE.exists())
+        if not installed:
+            return
+        from . import outbound
+        if outbound.watch_choice_file().exists():
+            return
+        exe = watch.exe_for_units()
+        if exe:
+            ok, msg = outbound.enable_default(exe=exe)
+            if msg:
+                log_action("outbound-default", detail="could not turn on: " + msg)
+    except Exception as e:
+        try:
+            log_action("outbound-default", detail=f"could not turn on: {e}")
         except Exception:
             pass
 

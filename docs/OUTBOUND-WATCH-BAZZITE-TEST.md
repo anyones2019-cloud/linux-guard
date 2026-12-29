@@ -11,6 +11,15 @@ The test launcher **test-outbound-run.sh** is made for this test. It reads your 
 test settings in **~/linux-guard-outbound-test-data**. The developer script **dev-run.sh** is intended for the
 development environment and uses a different, empty home folder, so it would not find your games.
 
+When installed normally, version 1.2.0 automatically turns on the monitor-only background watch.
+**The test launcher never installs, starts, stops or changes a background service**, so it leaves your installed
+version's services alone. Use the foreground `outbound watch` command in step 27 instead.
+A background test service would use the same user service name as an installed Linux Guard and could replace
+its settings, so the launcher refuses `outbound on` and `outbound off`.
+Steps 52a to 52d check automatic background watching later, only after you install version 1.2.0 normally.
+
+If you downloaded the test branch earlier, run `git -C ~/linux-guard-outbound-test pull` to get the latest test version.
+
 
 ## A. Get and run the branch
 
@@ -53,6 +62,8 @@ cd ~/linux-guard-outbound-test
 ```
 
 The final **&** runs the window in the background, so you can keep using this terminal.
+
+### 6a. Check the **Background watch** line at the top of the test window. It shows the existing installed background watch, or **OFF** if there is none. Its button is disabled in this window because the test must not change that service.
 
 ## B. Install the root helper
 
@@ -99,6 +110,8 @@ sudo nft list table inet linux_guard_outbound
 ```bash
 ./test-outbound-run.sh outbound programs --category "System updates"
 ```
+
+### 14a. Select a connection in **All programs**. The details below the list should name the program, its category and its store (for a game), describe the program, and say where it connects. If it says **looking up…**, wait a few seconds: the owner and country should appear there.
 
 ### 15. Look up an IP address.
 
@@ -184,8 +197,60 @@ systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game
 
 ### 28. Open a **second Konsole** tab and run the pretend game there. Linux Guard should show a desktop notification, and the first terminal should print the event. KDE's **Do Not Disturb** mode hides notifications.
 
+The notification should name the pretend game, for example **LG-Test-Game (Standalone, Game)**, give a one-line description, and show
+**Connects to:** and the destination. On KDE Plasma, move the pointer over the notification or expand it if
+the buttons are not immediately visible. The buttons are **Details**, **Grant**, **Block** and **Keep watching**.
+
 ```bash
 systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game
+```
+
+### 28a. Click **Details** on that notification while the watch in the first terminal is still running. A small window should show the same explanation. Close it.
+
+### 28b. Stop the pretend game in the second tab with **Ctrl+C**. To get another notification, run the same pretend game again in the second tab, this time connecting to **8.8.8.8** (Google's public DNS server). Click **Grant** on the notification, check for the confirmation, then stop the game with **Ctrl+C**.
+
+```bash
+systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game 8.8.8.8
+```
+
+### 28c. Open a **third Konsole** tab and check the saved setting. It should be **Granted**. Granted programs normally send no notifications, so the next step changes it back.
+
+```bash
+~/linux-guard-outbound-test/test-outbound-run.sh outbound programs --search LG-Test-Game
+```
+
+### 28d. Still in the third tab, put the pretend game back to Auto / watch.
+
+```bash
+~/linux-guard-outbound-test/test-outbound-run.sh outbound set LG-Test-Game watch
+```
+
+### 28e. In the second tab, connect the pretend game to **9.9.9.9** (Quad9's public DNS server). Click **Block** on its notification. The game should disconnect. Stop it with **Ctrl+C**.
+
+```bash
+systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game 9.9.9.9
+```
+
+### 28f. In the third tab, check that the pretend game is **Blocked**, then put it back to Auto / watch.
+
+```bash
+~/linux-guard-outbound-test/test-outbound-run.sh outbound programs --search LG-Test-Game
+```
+
+```bash
+~/linux-guard-outbound-test/test-outbound-run.sh outbound set LG-Test-Game watch
+```
+
+### 28g. In the second tab, connect to **1.0.0.1** (another Cloudflare public DNS server). Click **Keep watching** on the notification. The game should stay connected. Stop it with **Ctrl+C**.
+
+```bash
+systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game 1.0.0.1
+```
+
+### 28h. In the third tab, show the saved history. Each program should have the same plain-English explanation as its notification. If a destination is on the known telemetry list, the notification and this report also have a **Known telemetry list** line. You do not need to contact a telemetry service for this test. Close the third tab afterwards if you like.
+
+```bash
+~/linux-guard-outbound-test/test-outbound-run.sh outbound report
 ```
 
 ### 29. Stop the pretend game in the second tab with **Ctrl+C**. Then stop the watch in the first tab with **Ctrl+C**.
@@ -289,6 +354,24 @@ rm -rf ~/linux-guard-outbound-test-data/config/linux-guard
 sudo nft list table inet linux_guard_outbound
 ```
 
+### 44a. Put the pretend game back to Auto / watch, to check the **Block** button while Outbound Control is off.
+
+```bash
+./test-outbound-run.sh outbound set LG-Test-Game watch
+```
+
+### 44b. Start watching in this terminal again.
+
+```bash
+./test-outbound-run.sh outbound watch --interval 2
+```
+
+### 44c. In a second Konsole tab, run the pretend game with another address, **8.8.4.4**, and click **Block** on its notification. Linux Guard should explain that **Outbound Control needs turning on first**. It must not ask for a root password or turn blocking on. Stop the program in the second tab and the watch in the first tab with **Ctrl+C**.
+
+```bash
+systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game 8.8.4.4
+```
+
 ### 45. Close the test window, and make sure any watch or pretend game has been stopped with **Ctrl+C**.
 
 ### 46. Check that the helper files were removed.
@@ -335,6 +418,30 @@ rm -rf ~/linux-guard-outbound-test
 
 ```bash
 linux-guard version
+```
+
+## E. Later: automatic background watch after a normal install
+
+Do these steps only when you have installed version 1.2.0 normally. Do not do them with the test launcher.
+
+### 52a. Shortly after installing or first opening the upgraded version, check the status. **Outbound Watch** should be **ON**, and **Outbound Control** should be **OFF** unless you turned control on yourself.
+
+```bash
+linux-guard status
+```
+
+### 52b. Open Linux Guard and its **Outbound Watch** tab. The top line should say **Background watch: ON**. Press **Turn background watch off**. Enter your master password if asked.
+
+### 52c. Check that it is off. If you have the 1.2.0 AppImage, running its **install** command again should leave the watch off.
+
+```bash
+linux-guard status
+```
+
+### 52d. Turn the background watch on again if you want it.
+
+```bash
+linux-guard outbound on
 ```
 
 ## Notes for Bazzite

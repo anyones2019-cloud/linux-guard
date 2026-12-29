@@ -95,9 +95,10 @@ def main():
         os.environ.pop(k, None)
 
     from linuxguard import desktop, lock
-    desktop.reconcile = lambda: None
+    desktop.reconcile = lambda *args, **kwargs: None
     # Respect the master password of the installed copy, without changing it.
     lock.LEGACY_FILE = original_lock
+    os.environ["LG_TEST_LEGACY_LOCK"] = str(original_lock)
 
     if args[0] == "outbound":
         from linuxguard import cli
@@ -128,11 +129,17 @@ def main():
                                 "This test window uses it without moving it. The installed new version moves it "
                                 "to protected storage on its first start.")
 
+    def outbound_status():
+        from linuxguard import outbound
+        return outbound.service_status()
+
     class Window(OutboundPanel):
         def __init__(self):
             self.unlocked_until = 0
             super().__init__(self)
             self.setWindowTitle("Linux Guard - Outbound Watch (test branch)")
+            self.watch_toggle_allowed = False
+            self.show_watch(outbound_status())
             self.resize(1100, 720)
 
         def unlock(self, action):

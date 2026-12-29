@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Harmless pretend game for testing Outbound Control. Opens a normal HTTPS connection to 1.1.1.1:443
-and sends no data. Stop with Ctrl+C."""
-import socket, time
+(or to another IP address given as an optional argument) and sends no data. Stop with Ctrl+C."""
+import ipaddress, socket, sys, time
 
+destination = str(ipaddress.ip_address(sys.argv[1])) if len(sys.argv) > 1 else "1.1.1.1"
 time.sleep(3)
 try:
     while True:
         try:
-            with socket.create_connection(("1.1.1.1", 443), timeout=4) as s:
-                print("CONNECTED to 1.1.1.1:443", flush=True)
+            with socket.create_connection((destination, 443), timeout=4) as s:
+                print(f"CONNECTED to {destination}:443", flush=True)
                 time.sleep(8)
         except OSError as e:
             print(f"NOT CONNECTED ({type(e).__name__}: {e})", flush=True)

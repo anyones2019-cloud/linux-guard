@@ -203,7 +203,17 @@ To watch in the current terminal (stop with Ctrl+C):
 linux-guard outbound watch
 ```
 
-To turn on the optional background service, which starts when you log in:
+Linux Guard turns the background watch on automatically when you install it with `install`,
+`install-desktop` or `install.sh`, and the first time you open the AppImage. The first start after upgrading
+from 1.1.0 also turns it on once. It starts when you log in and only monitors: it does **not** turn on
+Outbound Control, which remains off unless you turn it on.
+
+The top of the **Outbound Watch** tab shows whether the background watch is **ON** or **OFF**, with a button to
+change it. `linux-guard status` shows the same state together with the state of Outbound Control.
+If you turn the background watch off, Linux Guard remembers that choice in
+`~/.config/linux-guard/outbound-watch.json`; later upgrades and installs leave it off.
+
+To turn the background service on again:
 
 ```bash
 linux-guard outbound on
@@ -224,6 +234,32 @@ linux-guard outbound off
 ```
 
 Turning off the watch keeps its history and does not turn off Outbound Control.
+
+### What a notification tells you
+
+A notification about a new destination is short and in plain English. It names the program, its category and,
+for a game, its store, for example **Star Citizen (RSI, Game)**, **Brave Browser (Flatpak app)** or
+**rpm-ostree (Linux system update)**. Below that it says in one line what the program is and where it connects.
+If the destination is on the known telemetry list, an extra line says so.
+The same explanation appears when you select a program or connection in the Outbound Watch tab, and in
+`linux-guard outbound report`. For a program that is not connected now, the tab shows its earlier connections.
+
+The destination is shown by its host name when one is known. Otherwise Linux Guard shows the IP address and,
+if already saved, the owner or organisation and country from its lookup cache. If that information is not saved
+yet, the notification says **looking up…**; the history and details show the result when it arrives.
+
+On desktops that support notification buttons, such as KDE Plasma, the notification offers:
+
+- **Details**: opens a small window with the connection details.
+- **Grant**: sets the whole program to Granted, not only this one destination.
+- **Block**: sets the whole program to Blocked. If Outbound Control is off, Linux Guard explains that you need to
+  turn it on first and changes nothing.
+- **Keep watching**: sets the whole program back to Auto / watch.
+
+Grant, Block and Keep watching use the same settings as the Outbound Watch tab, including the master password,
+the helper's checks and the warning before blocking a system update or core service.
+A summary notification about several extra connections offers only **Details**.
+On desktops without notification buttons, the same text is shown without buttons.
 
 ### Allow-list and telemetry list
 
@@ -260,7 +296,11 @@ The lookup shows the reverse DNS name, the owner or organisation, the **ASN** (A
 number of the internet network that carries the address), the country if the registry provides it, and whether
 the destination is on the telemetry list. It uses public **RDAP** registration data and needs no account or key.
 If RDAP does not give an ASN, Linux Guard asks the public RIPEstat service and says so.
-The address you look up is sent to those services. Local and private addresses are not sent.
+The address you look up is sent to those services. Local and private addresses are not sent. The watch, the details pane and the report also look up public IP addresses that have no host name,
+using RDAP, and save the answer for seven days. These automatic lookups send the destination address,
+not the name of the program. To stop automatic lookups, create an empty file
+`~/.config/linux-guard/outbound-no-lookup`; looking up an address yourself still works.
+`outbound watch --no-dns` and `outbound report --no-dns` also skip automatic lookups for that run.
 The country in a registration record is not necessarily where the server is.
 
 ## Master password and Outbound Control
@@ -279,6 +319,8 @@ On Fedora and Bazzite, this is usually the same password you use for sudo.
 | `~/.local/share/linux-guard/outbound.jsonl` | Recorded new connections (only you can read it) |
 | `~/.local/share/linux-guard/state/outbound-seen.json` | Destinations already seen |
 | `~/.local/share/linux-guard/state/outbound-programs.json` | Programs already seen |
+| `~/.local/share/linux-guard/state/outbound-lookup-cache.json` | Saved owners and countries of destination addresses |
+| `~/.config/linux-guard/outbound-watch.json` | Whether the background watch was turned on or off; kept across upgrades |
 | `~/.config/linux-guard/outbound-policy.json` | Your mode for each program |
 | `~/.config/linux-guard/outbound-games.json` | Games you added yourself |
 | `~/.config/linux-guard/outbound-allow.txt` | Allow-list |

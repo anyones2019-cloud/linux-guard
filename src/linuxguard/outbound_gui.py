@@ -67,6 +67,21 @@ class OutboundPanel(QWidget):
         info.setWordWrap(True)
         lay.addWidget(info)
 
+        watch_row = QHBoxLayout()
+        self.watch_label = QLabel("")
+        self.watch_label.setWordWrap(True)
+        self.watch_label.setTextFormat(Qt.PlainText)
+        self.b_watch = QPushButton("")
+        self.b_watch.clicked.connect(self.toggle_watch)
+        watch_row.addWidget(self.watch_label, 1)
+        watch_row.addWidget(self.b_watch)
+        lay.addLayout(watch_row)
+        self.watch_toggle_allowed = True
+        try:
+            self.show_watch(outbound.service_status())
+        except (RuntimeError, OSError):
+            self.show_watch(("OFF", "could not check the service"))
+
         filters = QHBoxLayout()
         self.category = QComboBox()
         self.category.addItem("All categories", "")
@@ -94,6 +109,10 @@ class OutboundPanel(QWidget):
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         lay.addWidget(self.details)
+        from PySide6.QtCore import QTimer
+        self.detail_timer = QTimer(self)
+        self.detail_timer.setInterval(1500)
+        self.detail_timer.timeout.connect(self._update_details)
 
         row = QHBoxLayout()
         self.mode = QComboBox()
@@ -144,6 +163,31 @@ class OutboundPanel(QWidget):
         self.b_on.clicked.connect(self.control_on)
         self.b_off.clicked.connect(self.control_off)
 
+    # ---------------------------------------------------------- background watch
+    def show_watch(self, status):
+        self.watch_on = status[0] == "ON"
+        detail = status[1]
+        if self.watch_on:
+            text = "Background watch: ON - checks every 5 seconds and notifies you about new destinations. Monitor only."
+        else:
+            text = "Background watch: OFF - new connections are not recorded in the background."
+            if detail not in ("not installed",) and "enabled" in detail and "disabled" not in detail:
+                text += f" ({detail})"
+        if not self.watch_toggle_allowed:
+            text += " This test window does not install or change the background service."
+        self.watch_label.setText(text)
+        self.b_watch.setText("Turn background watch off" if self.watch_on else "Turn background watch on")
+        self.b_watch.setEnabled(self.watch_toggle_allowed)
+
+    def toggle_watch(self):
+        if not self.watch_toggle_allowed:
+            return
+        turn_off = self.watch_on
+        if turn_off and not self._unlock("outbound-watch-off"):
+            return
+        fn = outbound.service_off if turn_off else outbound.service_on
+        self._change(fn, "")
+
     # ---------------------------------------------------------- background work
     def _run(self, fn, done=None):
         if self.job is not None and self.job.isRunning():
@@ -165,13 +209,16 @@ class OutboundPanel(QWidget):
             conns, warnings = outbound.snapshot(catalog=cat)
             return {"all": outbound.all_programs(conns, cat),
                     "games": outbound.game_rows(conns, cat),
-                    "warnings": warnings, "control": control.status()}
+                    "warnings": warnings, "control": control.status(),
+                    "watch": outbound.service_status(), "history": outbound.read_history()}
         ok = self._run(work, self.show_data)
         if ok:
             self.loaded = True
 
     def show_data(self, data):
         self.data = data
+        if "watch" in data:
+            self.show_watch(data["watch"])
         st = data.get("control") or {}
         self.control_label.setText(" ".join(control.status_lines(st)))
         self.b_on.setEnabled(not st.get("enabled"))
@@ -210,7 +257,9 @@ class OutboundPanel(QWidget):
                 child.setToolTip(i, tip)
                 if c.level == "telemetry":
                     child.setForeground(i, QColor(RED()))
-            child.setData(0, Qt.UserRole, {"row": row, "ip": c.remote_ip})
+            from . import outbound_explain
+            child.setData(0, Qt.UserRole, {"row": row, "ip": c.remote_ip,
+                                          "event": outbound_explain.as_event(c)})
             parent.addChild(child)
 
     def render(self, *_):
@@ -267,18 +316,73 @@ class OutboundPanel(QWidget):
         items = t.selectedItems()
         return items[0].data(0, Qt.UserRole) if items else None
 
+    def _update_details(self):
+        if self.details.text() != getattr(self, "_detail_text", None) or not self.selected():
+            self.detail_timer.stop()
+            return
+        self._detail_ticks += 1
+        text = self._details_text(self._detail_row)
+        if text != self._detail_text:
+            self.details.setText(text)
+            self._detail_text = text
+        if self._detail_ticks >= 120 or "looking up…" not in text:
+            self.detail_timer.stop()
+
+    def _events_for(self, s):
+        from . import outbound_explain as ex
+        r = s["row"]
+        if s.get("event"):
+            e = dict(s["event"])
+            e["app_info"] = ex.metadata(r) or e.get("app_info") or {}
+            return [e]
+        return ex.program_events(r, self.data.get("history") if self.data else None)
+
+    def _details_text(self, r):
+        from . import outbound_explain as ex
+        cache = ex.read_cache() if self._detail_events else {}
+        events = self._detail_events
+        if events:
+            first = ex.explain(events[0], cache=cache, brief=True)
+            lines = first[:2]
+            if self._detail_history:
+                lines.append("Earlier connections:")
+            for i, e in enumerate(events[:3]):
+                part = first if i == 0 else ex.explain(e, cache=cache, brief=True)
+                lines += part[2:]
+            if len(events) > 3:
+                lines.append(f"{len(events) - 3} more connection(s). Select one in the list to see it.")
+        else:
+            pseudo = {"program": r.get("name", ""), "app_id": r.get("id", ""), "app_info": ex.metadata(r)}
+            lines = [ex.title(pseudo), ex.short(r.get("description") or "", 300)]
+            lines.append("No outgoing connections recorded.")
+        if r.get("detail"):
+            lines.append("Details: " + ex.short(r["detail"], 160))
+        w = control.warning(r["id"], r["name"])
+        if w:
+            lines.append(w)
+        return chr(10).join(lines)
+
     def _selection(self, *_):
         s = self.selected()
         if not s:
+            self.detail_timer.stop()
             return
         r = s["row"]
-        text = f"{r['name']} - {r['category']}. {r['description']}"
-        if r.get("detail"):
-            text += f"  ({r['detail']})"
-        w = control.warning(r["id"], r["name"])
-        if w:
-            text += "  " + w
+        from . import outbound_explain as ex
+        self._detail_events = self._events_for(s)
+        self._detail_history = not r.get("connections") and bool(self._detail_events)
+        if self.isVisible():
+            ex.request_lookups([e.get("remote_ip") for e in self._detail_events[:3] if ex.needs_lookup(e)])
+        text = self._details_text(r)
         self.details.setText(text)
+        self._detail_text = text
+        self._detail_row = r
+        if any(ex.needs_lookup(e) for e in self._detail_events):
+            self._detail_ticks = 0
+            self.detail_timer.start()
+        else:
+            self.detail_timer.stop()
+
         i = self.mode.findData(r["mode"])
         if i >= 0:
             self.mode.setCurrentIndex(i)
@@ -402,8 +506,14 @@ class OutboundPanel(QWidget):
             b.rejected.connect(d.reject)
             lay.addWidget(b)
             d.exec()
-        self._run(lambda: outbound_lookup.lookup(target.strip()), done)
+        def work():
+            from . import outbound_explain
+            result = outbound_lookup.lookup(target.strip())
+            outbound_explain.remember(result)
+            return result
+        self._run(work, done)
 
     def stop(self):
+        self.detail_timer.stop()
         if self.job is not None and self.job.isRunning():
             self.job.wait(8000)

@@ -394,7 +394,8 @@ def all_programs(conns, catalog=None):
             else:
                 desc = {"launcher": "Game launcher or store program", "vr": "Virtual reality program or service"}.get(
                     g.get("kind"), "Game") + " (" + ", ".join(outbound_games_labels(g)) + ")."
-                info = outbound_apps._result(g["id"], g["name"], outbound_apps.GAMES, desc)
+                info = outbound_apps._result(g["id"], g["name"], outbound_apps.GAMES, desc,
+                                             store=clean(g.get("store") or ""), kind=g.get("kind") or "game")
             add(info, active_install=True)
     return sorted(rows.values(), key=lambda r: (
         outbound_apps.CATEGORIES.index(r["category"]) if r.get("category") in outbound_apps.CATEGORIES else 99,
@@ -818,7 +819,10 @@ class Recorder:
                        "program": c.program, "app_id": c.app_id, "pid": c.pid, "user": c.user,
                        "proto": c.proto, "remote_ip": c.remote_ip, "remote_port": c.remote_port,
                        "destination": dest, "hostname": c.hostname, "known_hosts": list(c.known_hosts),
-                       "flatpak": c.flatpak, "level": c.level, "reason": c.reason, "mode": c.mode}
+                       "flatpak": c.flatpak, "level": c.level, "reason": c.reason, "mode": c.mode,
+                       "app_info": {k: clean(str(c.friendly[k])) for k in
+                                    ("category", "description", "store", "source", "kind")
+                                    if c.friendly and c.friendly.get(k)}}
                 self._write(rec)
                 seen[k] = {"group": group, "destination": dest, "level": c.level, "ips": [c.remote_ip]}
                 changed = True
@@ -838,6 +842,9 @@ class Recorder:
             if added:
                 private_write(inventory_file(), json.dumps(inv))
         if events:
+            if getattr(self, "background_lookups", False):
+                from . import outbound_explain as ex
+                ex.request_lookups([e["remote_ip"] for e in events if ex.needs_lookup(e)])
             self._notify(events)
         return events
 
@@ -854,24 +861,35 @@ class Recorder:
             f.write(json.dumps(rec) + "\n")
 
     def _notify(self, events):
+        from . import outbound_explain as ex
         fn = self.notify_fn or (lambda t, b, u: common.notify(t, b, urgency=u))
         # Granted programs are always allowed: record them quietly. Telemetry still warns.
         tele = [e for e in events if e["level"] == "telemetry"]
         new = [e for e in events if e["level"] == "new" and e.get("mode") != "granted"]
-        for items, title, urgency, tail in (
-            (tele, "Linux Guard WARNING: telemetry destination", "critical", "Check this program."),
-            (new, "Linux Guard: new outgoing connection", "normal", "First time seen; this is often normal."),
+        cache = ex.read_cache() if (tele or new) else {}
+        inv = load_inventory() if (tele or new) else {}
+        for items, title, urgency in (
+            (tele, "Linux Guard WARNING: telemetry destination", "critical"),
+            (new, "Linux Guard: new outgoing connection", "normal"),
         ):
             shown = items if len(items) <= 3 else items[:2]
             for e in shown:
-                detail = f" {e['reason']}." if urgency == "critical" else ""
-                fn(title, html.escape(f"{e['program']} connected to {e['destination']}.{detail} {tail}"), urgency)
+                body = chr(10).join(html.escape(x) for x in ex.explain(e, cache=cache, inventory=inv, brief=True))
+                if self.notify_fn is None:
+                    ex.notify(title, body, urgency, e)
+                else:
+                    fn(title, body, urgency)
             rest = items[len(shown):]
             if rest:
-                text = "; ".join(f"{e['program']} -> {e['destination']}" for e in rest[:5])
-                if len(rest) > 5:
-                    text += f"; and {len(rest) - 5} more"
-                fn(f"{title} ({len(rest)} more)", html.escape(text + ". See: linux-guard outbound report"), urgency)
+                lines = [f"{ex.title(e, inv)} -> {ex.destination(e, cache)}" for e in rest[:3]]
+                if len(rest) > 3:
+                    lines.append(f"and {len(rest) - 3} more. See: linux-guard outbound report")
+                t2 = f"{title} ({len(rest)} more)"
+                body = chr(10).join(html.escape(x) for x in lines)
+                if self.notify_fn is None:
+                    ex.notify(t2, body, urgency, {"group_events": rest})
+                else:
+                    fn(t2, body, urgency)
 
 
 def read_history():
@@ -912,11 +930,15 @@ def report_lines():
                 "Turn on the background watch with:  linux-guard outbound on",
                 "Or watch in this terminal with:     linux-guard outbound watch"]
     lines = [f"Outbound Watch report - {len(hist)} recorded event(s) in {log_file()}"]
+    from . import outbound_explain as ex
+    cache, inv = ex.read_cache(), load_inventory()
     groups = {}
     for e in hist:
         groups.setdefault((str(e.get("program", "")), str(e.get("user", ""))), []).append(e)
     for (prog, user), items in sorted(groups.items(), key=lambda kv: kv[0][0].lower()):
+        # Preserve one group per displayed program and user; different packaging can share a name.
         lines += ["", f"{clean(prog)}  (user: {clean(user)})"]
+        previous = None
         for e in sorted(items, key=lambda x: x.get("level") != "telemetry"):
             dest = clean(e.get("destination", ""))
             remote = endpoint(clean(e.get("remote_ip", "")), e.get("remote_port", ""))
@@ -927,6 +949,11 @@ def report_lines():
             elif e.get("level") == "allowed":
                 mark = "  (allowed)"
             lines.append(f"  {name}  first seen {clean(e.get('time', ''))}{mark}")
+            plain = ex.explain(e, cache=cache, inventory=inv)
+            if plain[:2] != previous:
+                lines += ["    " + x for x in plain[:2]]
+                previous = plain[:2]
+            lines += ["    " + x for x in plain[2:]]
     lines += ["", f"Result: {sum(e.get('level') == 'telemetry' for e in hist)} warning(s) about known "
               "telemetry destinations."]
     return lines
@@ -935,6 +962,8 @@ def report_lines():
 def run_watch(out=print, interval=5.0, count=0, include_local=False, dns=True, background=False):
     ensure_lists()
     rec = Recorder()
+    from . import outbound_explain as ex
+    rec.background_lookups = bool(dns)
     n, told = 0, []
     if not background:
         out(f"Watching outgoing connections every {interval:g} seconds. New destinations are saved in "
@@ -983,25 +1012,69 @@ WantedBy=default.target
 """
 
 
-def service_on():
+def watch_choice_file():
+    return common.CONF_DIR / "outbound-watch.json"
+
+
+def save_watch_choice(enabled):
+    private_write(watch_choice_file(), json.dumps({"enabled": bool(enabled)}) + chr(10))
+
+
+def service_on(exe=None):
     from . import watch
-    exe = watch._need_exe()
+    exe = exe or watch._need_exe()
     ensure_lists()
     common.UNIT_DIR.mkdir(parents=True, exist_ok=True)
     (common.UNIT_DIR / OUTBOUND_UNIT).write_text(unit_text(exe))
     watch.systemctl("daemon-reload")
     r = watch.systemctl("enable", "--now", OUTBOUND_UNIT)
-    common.log_action("outbound-on")
-    return r.returncode == 0, (r.stderr or r.stdout or "").strip()
+    ok = r.returncode == 0
+    if ok:
+        save_watch_choice(True)
+    common.log_action("outbound-on", detail="ok" if ok else "failed")
+    return ok, (r.stderr or r.stdout or "").strip()
 
 
 def service_off():
     from . import watch
+    # Remember the user's choice even when the service has not been installed yet.
+    save_watch_choice(False)
     if not (common.UNIT_DIR / OUTBOUND_UNIT).exists():
+        common.log_action("outbound-off")
         return True, ""
     r = watch.systemctl("disable", "--now", OUTBOUND_UNIT)
     common.log_action("outbound-off")
     return r.returncode == 0, (r.stderr or r.stdout or "").strip()
+
+
+def enable_default(exe=None):
+    '''Turn the monitor-only background watch on once, unless the user already chose.
+    Never installs or enables Outbound Control. Returns (enabled_now, message).'''
+    from . import watch
+    if os.geteuid() == 0:
+        return False, "the background watch runs as your normal user"
+    choice = watch_choice_file()
+    if choice.exists():
+        return False, ""                 # keep the existing choice, including OFF
+    unit = common.UNIT_DIR / OUTBOUND_UNIT
+    if unit.exists():
+        # Set up by an earlier build of this feature before the default existed.
+        active, enabled = watch.unit_state(OUTBOUND_UNIT)
+        save_watch_choice(active == "active" or enabled == "enabled")
+        return False, ""
+    ok, msg = service_on(exe=exe)
+    if ok:
+        common.log_action("outbound-default", detail="background watch turned on by default")
+    return ok, "" if ok else (msg or "could not turn on the background watch")
+
+
+def service_summary(status=None):
+    state, detail = status or service_status()
+    if state == "ON":
+        return "ON - checks every 5 seconds, records new destinations and notifies you (monitor only)"
+    if detail == "service stopped, enabled" or detail.startswith(("service failed", "service inactive, enabled")):
+        return f"OFF - not running ({detail}); turn it on with: linux-guard outbound on"
+    return "OFF - background recording and notifications are stopped; turn it on with: linux-guard outbound on"
 
 
 def service_status():

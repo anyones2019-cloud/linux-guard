@@ -98,6 +98,27 @@ def _sync(say):
             say(f"Could not update the running Outbound Control helper: {err}")
 
 
+def report_lookup_wait(timeout=3.0):
+    """Fill in a few missing owner details for the report, waiting only briefly."""
+    import time
+    from . import outbound_explain as ex
+    hist = outbound.read_history()
+    cache = ex.read_cache()
+    ips = []
+    for e in reversed(hist):
+        if ex.needs_lookup(e) and len(ips) < 20:
+            ip = e.get("remote_ip")
+            if ip and ip not in ips:
+                ips.append(ip)
+    ex.request_lookups(ips)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        cache = ex.read_cache()
+        if not any(ex._active_pending(cache.get(str(ex._address(ip)))) for ip in ips):
+            break
+        time.sleep(0.1)
+
+
 def run(a, say=print):
     from . import cli
     act, args = a.action, list(a.args)
@@ -125,9 +146,11 @@ def run(a, say=print):
         _need(args, 0, "report")
         if a.json:
             dump(outbound.read_history())
-        else:
-            for ln in outbound.report_lines():
-                say(ln)
+            return 0
+        if not a.no_dns:
+            report_lookup_wait()
+        for ln in outbound.report_lines():
+            say(ln)
         return 0
     if act in ("games", "programs"):
         _need(args, 0, act)
@@ -164,6 +187,8 @@ def run(a, say=print):
         _need(args, 1, "lookup ADDRESS")
         from . import outbound_lookup
         r = outbound_lookup.lookup(args[0])
+        from . import outbound_explain
+        outbound_explain.remember(r)
         if a.json:
             dump(r)
         else:

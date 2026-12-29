@@ -117,7 +117,7 @@ chmod +x Linux-Guard-x86_64.AppImage
 
 `install` copies the file to `~/Applications`, adds a menu entry and a `linux-guard` command in
 `~/.local/bin` (so rofi, wofi and dmenu find it too), and turns on the update timer and the
-USB/disc scan (and the scheduled scan, if you have set one). On GNOME and XFCE the desktop
+USB/disc scan, the monitor-only Outbound Watch (and the scheduled scan, if you have set one). On GNOME and XFCE the desktop
 shortcut is marked as trusted, so it starts without "Allow Launching".
 After that, open "Linux Guard" from the application menu, or type `linux-guard`.
 
@@ -179,7 +179,15 @@ and VR programs. Viewing and watching need no administrator rights.
 - **Always ask** is planned for a later version. For interactive questions, use OpenSnitch.
 - Blocking is optional: `linux-guard outbound control on`. Turn it off and remove all its rules with
   `linux-guard outbound control off`. If the helper stops, connections work normally.
-- `linux-guard outbound on` starts background notifications for new destinations.
+- The monitor-only background watch turns on automatically when Linux Guard is installed, when the AppImage
+  is opened for the first time, and once after upgrading from 1.1.0. Turn it off or on at the top of the
+  **Outbound Watch** tab or with `linux-guard outbound off` / `linux-guard outbound on`.
+  Linux Guard remembers your choice across upgrades. `linux-guard status` shows both Outbound Watch and
+  Outbound Control; Outbound Control stays off unless you turn it on.
+- Notifications, the Outbound Watch details and `linux-guard outbound report` explain in plain English which
+  program is connecting and where. On KDE and other desktops with notification buttons, you can choose
+  **Details**, **Grant**, **Block** or **Keep watching**. For destinations without a host name, Linux Guard
+  looks up the owner and country in public registries; see the guide to turn those automatic lookups off.
 
 Read the [Outbound Watch guide](docs/OUTBOUND-WATCH.md) and the
 [Bazzite test plan](docs/OUTBOUND-WATCH-BAZZITE-TEST.md).
@@ -221,6 +229,8 @@ autostart entry (`linux-guard tray`) that `uninstall` removes (`settings tray-au
 - With Gear Lever or AppImageUpdate: the AppImage carries its update information (GitHub
   Releases, zsync), so "Update" in Gear Lever downloads only what changed.
 - By hand: download the new AppImage, make it executable and run `./Linux-Guard-x86_64.AppImage install`.
+- Upgrading from 1.1.0 turns on the monitor-only Outbound Watch once, unless you previously turned it off.
+  It does not turn on Outbound Control.
 - After an update the new icon replaces the old one in your icon folder the first time the new
   version starts. KDE's panel and menu may keep showing the old picture until you log out and
   in again. With Gear Lever the menu icon is Gear Lever's copy, and it changes when Gear Lever

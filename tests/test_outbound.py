@@ -670,6 +670,391 @@ class T09Gui(Base):
             w.close()
 
 
+MOCK_SERVER = "import sys, json\nfrom gi.repository import Gio, GLib\n\nXML = '''<node><interface name=\"org.freedesktop.Notifications\">\n<method name=\"GetCapabilities\"><arg type=\"as\" direction=\"out\"/></method>\n<method name=\"Notify\">\n<arg type=\"s\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>\n<arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"as\" direction=\"in\"/>\n<arg type=\"a{sv}\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/>\n<arg type=\"u\" direction=\"out\"/></method>\n</interface></node>'''\nconn = Gio.bus_get_sync(Gio.BusType.SESSION, None)\ndef call(c, sender, path, iface, method, params, inv):\n    if method == \"GetCapabilities\":\n        inv.return_value(GLib.Variant(\"(as)\", ([] if \"--none\" in sys.argv else [\"actions\", \"body\"],)))\n    elif method == \"Notify\":\n        print(json.dumps(params.unpack()), flush=True)\n        inv.return_value(GLib.Variant(\"(u)\", (42,)))\n        def emit():\n            c.emit_signal(sender, \"/org/freedesktop/Notifications\", \"org.freedesktop.Notifications\",\n                          \"ActionInvoked\", GLib.Variant(\"(us)\", (42, \"block\")))\n            return False\n        GLib.timeout_add(100, emit)\ninfo = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]\nconn.register_object(\"/org/freedesktop/Notifications\", info, call, None, None)\nconn.call_sync(\"org.freedesktop.DBus\",\"/org/freedesktop/DBus\",\"org.freedesktop.DBus\",\"RequestName\",\n               GLib.Variant(\"(su)\",(\"org.freedesktop.Notifications\",0)),None,Gio.DBusCallFlags.NONE,-1,None)\nprint(\"ready\", flush=True)\nGLib.MainLoop().run()\n"
+
+
+class T10DefaultWatch(Base):
+    def setUp(self):
+        super().setUp()
+        self.exe = write(self.f.root / "Linux-Guard.AppImage", "test", exe=True)
+        self.state = {"active": "inactive", "enabled": "disabled"}
+        self.calls = []
+        self.fail = False
+
+        def systemctl(*args):
+            self.calls.append(args)
+            if self.fail:
+                return subprocess.CompletedProcess(args, 1, "", "simulated failure")
+            if args[:2] == ("enable", "--now"):
+                self.state.update(active="active", enabled="enabled")
+            elif args[:2] == ("disable", "--now"):
+                self.state.update(active="inactive", enabled="disabled")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        for obj, name, value in (
+            (watch, "systemctl", systemctl),
+            (watch, "unit_state", lambda unit: (self.state["active"], self.state["enabled"])),
+            (watch, "exe_for_units", lambda: self.exe),
+            (watch, "INSTALL_PATH", self.exe),
+        ):
+            self.stack.enter_context(mock.patch.object(obj, name, value))
+
+    def test_enabled_once_monitor_only_and_off_survives_upgrade(self):
+        with mock.patch.object(C, "enable") as control_on:
+            self.assertEqual(outbound.enable_default(), (True, ""))
+            self.assertIn(("enable", "--now", outbound.OUTBOUND_UNIT), self.calls)
+            self.assertEqual(outbound.service_status()[0], "ON")
+            self.assertTrue(any("Outbound Watch" in x and ": ON" in x for x in cli.status_lines()))
+            self.assertEqual(outbound.enable_default(), (False, ""))
+            self.assertTrue(outbound.service_off()[0])
+            self.assertEqual(json.loads(outbound.watch_choice_file().read_text()), {"enabled": False})
+            self.calls.clear()
+            desktop.enable_outbound_after_upgrade(self.exe)
+            self.assertEqual(outbound.enable_default(), (False, ""))
+            self.assertFalse(any(c and c[0] == "enable" for c in self.calls))
+            self.assertTrue(any("Outbound Watch" in x and ": OFF" in x for x in cli.status_lines()))
+            self.assertTrue(any("Outbound Control" in x for x in cli.status_lines()))
+            control_on.assert_not_called()
+            self.assertTrue(outbound.service_on()[0])
+            self.assertEqual(outbound.service_status()[0], "ON")
+
+    def test_upgrade_and_first_run_and_opt_out_before_install(self):
+        desktop.enable_outbound_after_upgrade(self.exe)
+        self.assertEqual(outbound.service_status()[0], "ON")
+        shutil.rmtree(common.UNIT_DIR)
+        shutil.rmtree(common.CONF_DIR)
+        self.state.update(active="inactive", enabled="disabled")
+        other = write(self.f.root / "Downloads" / "Other.AppImage", "test", exe=True)
+        with mock.patch.object(watch, "is_gearlever_managed", return_value=False), \
+             mock.patch.object(desktop, "DESKTOP_FILE", self.f.root / "missing.desktop"):
+            desktop.enable_outbound_after_upgrade(other)
+            self.assertFalse(outbound.watch_choice_file().exists())
+            desktop.enable_outbound_after_upgrade(other, first_run=True)
+            self.assertEqual(outbound.service_status()[0], "ON")
+        shutil.rmtree(common.UNIT_DIR)
+        shutil.rmtree(common.CONF_DIR)
+        self.calls.clear()
+        outbound.service_off()
+        desktop.enable_outbound_after_upgrade(self.exe, first_run=True)
+        self.assertNotIn(("enable", "--now", outbound.OUTBOUND_UNIT), self.calls)
+
+    def test_failed_enable_can_retry_and_existing_service_is_preserved(self):
+        self.fail = True
+        ok, msg = outbound.enable_default()
+        self.assertFalse(ok)
+        self.assertIn("simulated failure", msg)
+        self.assertFalse(outbound.watch_choice_file().exists())
+        shutil.rmtree(common.UNIT_DIR)
+        self.fail = False
+        self.assertTrue(outbound.enable_default()[0])
+        outbound.watch_choice_file().unlink()
+        self.state.update(active="inactive", enabled="disabled")
+        self.calls.clear()
+        self.assertEqual(outbound.enable_default(), (False, ""))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(json.loads(outbound.watch_choice_file().read_text()), {"enabled": False})
+
+    def test_install_desktop_enables_and_respects_choice(self):
+        with mock.patch.object(desktop, "install_desktop", return_value=[]), \
+             mock.patch.object(desktop, "reconcile"), \
+             mock.patch.object(cli, "say") as say, \
+             mock.patch.object(cli.lock, "state", return_value=("none", None)):
+            self.assertEqual(cli.main(["install-desktop"]), 0)
+            self.assertEqual(outbound.service_status()[0], "ON")
+            outbound.service_off()
+            self.assertEqual(cli.main(["install-desktop"]), 0)
+            self.assertEqual(outbound.service_status()[0], "OFF")
+
+    def test_full_install_starts_watch_without_control(self):
+        common.ensure_dirs()
+        with contextlib.ExitStack() as st:
+            for obj, name, kw in (
+                (desktop, "appimage_path", {"return_value": self.exe}),
+                (watch, "is_gearlever_managed", {"return_value": False}),
+                (desktop.engine, "seed_from_bundle", {}),
+                (desktop, "install_desktop", {"return_value": []}),
+                (desktop, "install_launcher", {"return_value": None}),
+                (desktop, "tray_autostart_on", {"return_value": True}),
+                (watch, "timer_on", {"return_value": (True, "")}),
+                (desktop, "load_config", {"return_value": {"tray_autostart": False}}),
+                (C, "installed", {"return_value": False}),
+            ):
+                st.enter_context(mock.patch.object(obj, name, **kw))
+            from linuxguard import media  # noqa: F401
+            st.enter_context(mock.patch.object(watch, "media_wanted", return_value=False))
+            st.enter_context(mock.patch.object(desktop, "schedule_apply", create=True)) if hasattr(desktop, "schedule_apply") else None
+            enable = st.enter_context(mock.patch.object(C, "enable"))
+            out = []
+            desktop.install(out=out.append)
+            self.assertEqual(outbound.service_status()[0], "ON", out)
+            self.assertTrue(any("Outbound Watch" in x and "ON" in x for x in out), out)
+            self.assertTrue(any("Outbound Control" in x and "OFF" in x for x in out), out)
+            outbound.service_off()
+            desktop.install(out=out.append)
+            self.assertEqual(outbound.service_status()[0], "OFF")
+            enable.assert_not_called()
+
+    def test_isolated_launcher_refuses_background_service(self):
+        for action in ("on", "off"):
+            r = subprocess.run([sys.executable, os.path.join(W, "test-outbound-run.py"), "outbound", action],
+                               capture_output=True, text=True, timeout=30,
+                               env=dict(os.environ, HOME=str(self.f.home)))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("does not install a background user service", r.stderr)
+        self.assertFalse(outbound.watch_choice_file().exists())
+
+    def test_gui_toggle(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard.outbound_gui import OutboundPanel
+        app = QApplication.instance() or QApplication([])
+        main = type("Main", (), {})()
+        main.unlock = mock.Mock(return_value=False)
+        p = OutboundPanel(main)
+        try:
+            self.assertIn("OFF", p.watch_label.text())
+            outbound.service_on()
+            p.show_watch(outbound.service_status())
+            self.assertIn("Background watch: ON", p.watch_label.text())
+            p.toggle_watch()
+            main.unlock.assert_called_once_with("outbound-watch-off")
+            self.assertEqual(outbound.service_status()[0], "ON")
+            main.unlock.return_value = True
+            with mock.patch.object(p, "_change", side_effect=lambda fn, text: fn()):
+                p.toggle_watch()
+            self.assertEqual(outbound.service_status()[0], "OFF")
+            p.watch_toggle_allowed = False
+            p.show_watch(outbound.service_status())
+            self.assertFalse(p.b_watch.isEnabled())
+            p.toggle_watch()
+            self.assertEqual(outbound.service_status()[0], "OFF")
+        finally:
+            p.stop()
+            p.close()
+
+
+class T11Explanations(Base):
+    def game_conn(self, **kw):
+        cat = self.f.catalog()
+        g = G.entry("rsi:starcitizen", "Star Citizen", "RSI", store="RSI")
+        with mock.patch.object(cat, "identify", return_value=g):
+            info = A.classify_process({"comm": "StarCitizen", "exe": "/games/StarCitizen"}, cat)
+        c = self.conn(info["name"], app_id=info["id"], friendly=info, **kw)
+        return outbound.classify([c])[0]
+
+    def test_friendly_names_categories_and_stores(self):
+        from linuxguard import outbound_explain as E
+        cat = self.f.catalog()
+        self.assertEqual(E.title(E.as_event(self.game_conn())), "Star Citizen (RSI, Game)")
+        brave = A.classify_process({"comm": "brave", "exe": "/app/bin/brave",
+                                    "flatpak": "com.brave.Browser"}, cat)
+        brave["name"] = "Brave Browser"
+        c = self.conn("Brave Browser", app_id=brave["id"], friendly=brave, flatpak="com.brave.Browser")
+        self.assertEqual(E.title(E.as_event(c)), "Brave Browser (Flatpak app)")
+        up = A.classify_process({"comm": "rpm-ostree", "exe": "/usr/bin/rpm-ostree"}, cat)
+        c = self.conn(up["name"], app_id=up["id"], friendly=up)
+        self.assertEqual(E.title(E.as_event(c)), "rpm-ostree (Linux system update)")
+
+    def test_notification_report_and_telemetry(self):
+        from linuxguard import outbound_explain as E
+        c = self.game_conn(host="incoming.telemetry.mozilla.org")
+        with mock.patch.object(E, "notify") as n:
+            events = outbound.Recorder().record([c])
+        self.assertEqual(n.call_count, 1)
+        t, body, urgency, event = n.call_args[0]
+        self.assertEqual(urgency, "critical")
+        for s in ("Star Citizen (RSI, Game)", c.friendly["description"],
+                  "Connects to: incoming.telemetry.mozilla.org", "Known telemetry list"):
+            self.assertIn(s, body)
+        self.assertEqual(event, events[0])
+        self.assertLessEqual(len(body.splitlines()), 4)
+        report = "\n".join(outbound.report_lines())
+        for line in E.explain(events[0]):
+            self.assertIn(line, report)
+
+        notes = []
+        c2 = self.conn("<b>odd</b>", host="example.org")
+        outbound.Recorder(lambda *a: notes.append(a)).record(outbound.classify([c2]))
+        self.assertIn("&lt;b&gt;odd&lt;/b&gt;", notes[0][1])
+        self.assertNotIn("Known telemetry", notes[0][1])
+
+    def test_lookup_cache_fills_history_in_background(self):
+        from linuxguard import outbound_explain as E
+        import threading
+        gate = threading.Event()
+        called = []
+
+        def fake(ip):
+            called.append(ip)
+            gate.wait(5)
+            return {"ip": ip, "organisations": ["Example Network"], "country": "NZ", "error": ""}
+
+        notes = []
+        rec = outbound.Recorder(lambda *a: notes.append(a))
+        rec.background_lookups = True
+        with mock.patch.object(E, "resolve_owner", side_effect=fake):
+            try:
+                ev = rec.record(outbound.classify([self.conn(ip="8.8.4.4")]))[0]
+                self.assertIn("8.8.4.4", notes[0][1])
+                self.assertIn("looking up…", notes[0][1])
+            finally:
+                gate.set()
+            E._queue.join()
+            self.assertIn("Example Network, NZ", "\n".join(outbound.report_lines()))
+            self.assertIn("Example Network, NZ", E.destination(ev))
+            self.assertEqual(E.request_lookups(["8.8.4.4", "192.168.1.2", "127.0.0.1"]), [])
+            self.assertEqual(called, ["8.8.4.4"])
+        self.assertEqual(E.cache_file().stat().st_mode & 0o777, 0o600)
+        self.assertIn("local or private", E.destination({"remote_ip": "192.168.1.2"}))
+        with mock.patch.dict(os.environ, {"LG_OUTBOUND_NO_LOOKUP": "1"}):
+            self.assertEqual(E.request_lookups(["9.9.9.9"]), [])
+        with mock.patch.object(E, "resolve_owner", return_value={"ip": "9.9.9.9", "error": "failed"}):
+            E.request_lookups(["9.9.9.9"])
+            E._queue.join()
+        self.assertIn("could not be looked up", E.destination({"remote_ip": "9.9.9.9"}))
+
+    def test_legacy_history_uses_remembered_program(self):
+        from linuxguard import outbound_explain as E
+        c = self.game_conn(host="example.org")
+        e = outbound.Recorder(no_notify).record([c])[0]
+        e = dict(e)
+        e.pop("app_info")
+        self.assertEqual(E.title(e), "Star Citizen (RSI, Game)")
+
+    def test_actions_use_existing_mode_and_password_checks(self):
+        from linuxguard import outbound_explain as E, lock
+        e = E.as_event(self.game_conn())
+        key = e["app_id"]
+        with mock.patch.object(C, "status", return_value={"enabled": False, "installed": False}), \
+             mock.patch.object(C, "enable") as enable:
+            unlock = mock.Mock(return_value=(True, ""))
+            ok, msg = E.perform("block", e, unlock=unlock)
+            self.assertFalse(ok)
+            self.assertIn("Outbound Control needs turning on first", msg)
+            self.assertEqual(C.load_policy()["programs"], {})
+            unlock.assert_not_called()
+            enable.assert_not_called()
+        with mock.patch.object(C, "status", return_value={"enabled": True, "installed": True}), \
+             mock.patch.object(C, "apply_saved", return_value=(True, "")) as apply:
+            with mock.patch.object(lock, "is_set", return_value=True):
+                self.assertFalse(E.perform("grant", e)[0])
+            self.assertFalse(E.perform("grant", e, unlock=lambda: (False, "Wrong master password"))[0])
+            self.assertEqual(C.load_policy()["programs"], {})
+            for action, mode in (("block", "blocked"), ("grant", "granted"), ("watch", "watch")):
+                ok, msg = E.perform(action, e, unlock=lambda: (True, ""))
+                self.assertTrue(ok, msg)
+                self.assertEqual(C.load_policy()["programs"][key], mode)
+            self.assertEqual(apply.call_count, 3)
+            up = {"program": "rpm-ostree", "app_id": "update:rpm-ostree"}
+            self.assertFalse(E.perform("block", up, unlock=lambda: True, confirm=lambda w: False)[0])
+            self.assertNotIn("update:rpm-ostree", C.load_policy()["programs"])
+            self.assertTrue(E.perform("block", up, unlock=lambda: True, confirm=lambda w: True)[0])
+            apply.return_value = (False, "helper refused")
+            ok, msg = E.perform("block", e, unlock=lambda: True)
+            self.assertFalse(ok)
+            self.assertIn("helper refused", msg)
+            self.assertEqual(C.load_policy()["programs"][key], "watch")
+        with mock.patch.object(C, "status", return_value={"installed": True, "enabled": False}):
+            self.assertIn("not running", E.perform("block", e)[1])
+
+    def test_notification_fallback(self):
+        from linuxguard import outbound_explain as E
+        with mock.patch.object(E, "_notifier") as n, mock.patch.object(common, "notify", return_value=True) as plain:
+            n.send.side_effect = OSError("no bus")
+            self.assertTrue(E.notify("Title", "Body", "normal", {}))
+            plain.assert_called_once_with("Title", "Body", urgency="normal")
+
+    def test_dbus_notification_buttons(self):
+        from linuxguard import outbound_notify as N
+        import threading
+        if not shutil.which("dbus-daemon") or not os.path.exists("/usr/bin/python3"):
+            self.skipTest("private D-Bus or system Python not available")
+        chk = subprocess.run(["/usr/bin/python3", "-c", "from gi.repository import Gio"],
+                             capture_output=True, timeout=10)
+        if chk.returncode:
+            self.skipTest("GIO not available for the test notification server")
+        server = write(self.f.root / "notify-server.py", MOCK_SERVER)
+        d = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                             stdout=subprocess.PIPE, text=True)
+        try:
+            address = d.stdout.readline().strip()
+            with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": address}):
+                for args, grouped, expected in (
+                    ([], False, ["Details", "Grant", "Block", "Keep watching"]),
+                    ([], True, ["Details"]),
+                    (["--none"], False, []),
+                ):
+                    m = subprocess.Popen(["/usr/bin/python3", str(server), *args],
+                                         stdout=subprocess.PIPE, text=True)
+                    nt = None
+                    try:
+                        self.assertEqual(m.stdout.readline().strip(), "ready")
+                        got, done = [], threading.Event()
+
+                        def handler(action, event):
+                            got.append(action)
+                            done.set()
+                        nt = N.Notifier(handler)
+                        ev = {"group_events": []} if grouped else {"program": "test"}
+                        self.assertEqual(nt.send("Title", "Body", "normal", ev), 42)
+                        data = json.loads(m.stdout.readline())
+                        self.assertEqual(data[5][1::2], expected)
+                        self.assertEqual(data[4], "Body")
+                        self.assertTrue(done.wait(3))
+                        self.assertEqual(got, ["block"])
+                    finally:
+                        if nt and nt.bus:
+                            nt.bus.close()
+                        m.terminate()
+                        m.wait(timeout=5)
+                        m.stdout.close()
+        finally:
+            d.terminate()
+            d.wait(timeout=5)
+            d.stdout.close()
+
+    def test_gui_details_show_current_and_saved_connections(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard.outbound_gui import OutboundPanel
+        from linuxguard import outbound_explain as E
+        app = QApplication.instance() or QApplication([])
+        c = self.game_conn(ip="8.8.4.4")
+        rec = outbound.Recorder(no_notify).record([c])
+        p = OutboundPanel(object())
+        try:
+            cat = self.f.catalog()
+            rows = [dict(c.friendly, connections=[c], mode="watch", never_seen=False)]
+            p.show_data({"all": rows, "games": [], "warnings": [], "control": {}})
+            item = p.all_tree.topLevelItem(0).child(0).child(0)
+            p.all_tree.setCurrentItem(item)
+            item.setSelected(True)
+            p._selection()
+            self.assertIn("Star Citizen (RSI, Game)", p.details.text())
+            self.assertIn(c.friendly["description"], p.details.text())
+            E.remember({"addresses": [{"ip": "8.8.4.4", "organisations": ["Example Network"], "country": "NZ"}]})
+            p._update_details()
+            self.assertIn("Example Network, NZ", p.details.text())
+            rows = [dict(c.friendly, connections=[], mode="watch", never_seen=False)]
+            p.show_data({"all": rows, "games": [], "warnings": [], "control": {}})
+            parent = p.all_tree.topLevelItem(0).child(0)
+            p.all_tree.setCurrentItem(parent)
+            parent.setSelected(True)
+            p._selection()
+            self.assertIn("Earlier connections:", p.details.text())
+            self.assertIn("Example Network, NZ", p.details.text())
+        finally:
+            p.stop()
+            p.close()
+
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)
