@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.2 - 2026-12-29 (unreleased)
+## 1.2.2 - 2026-12-29
 
 **EXTRA! EXTRA! LINUX GUARD PUTS ITS VERSION NUMBER ON THE FRONT PAGE!**
 The main window header shows the version directly under the Linux Guard name as soon as the app opens,
