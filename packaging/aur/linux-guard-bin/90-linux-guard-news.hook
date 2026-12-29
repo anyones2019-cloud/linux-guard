@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Linux Guard: checking for unread important Arch news...
+When = PreTransaction
+Exec = /usr/lib/linux-guard/hook-news.sh
+AbortOnFail

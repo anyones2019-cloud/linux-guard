@@ -52,13 +52,15 @@ DEFAULTS = {
     "update_check": True,         # about once a day, ask GitHub if a newer Linux Guard is out (never installs by itself)
     "tray_minimize": True,        # closing the window keeps Linux Guard in the system tray (when there is a tray)
     "tray_autostart": True,       # start the tray icon at login (XDG autostart entry, added by install)
+    "arch_news": True,            # Arch news watch (only on Arch-based systems)
+    "arch_news_pause": False,     # pause pacman upgrades when unread important Arch news exists
     "outbound_notification_seconds": 15,  # 0 = stay until dismissed
     "appearance": "system",       # window colours: system (follow the desktop) | light | dark
     "accent": "system",           # accent colour: system (desktop's) | blue, teal, ... | neon-pink, neon-cyan | #rrggbb
 }                                # (scan_exclude only applies to the 'full' scan of your home folder)
 INT_KEYS = {"outbound_notification_seconds": (0, 300), "auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
 BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password",
-             "update_check", "tray_minimize", "tray_autostart")
+             "update_check", "tray_minimize", "tray_autostart", "arch_news", "arch_news_pause")
 SCHEDULES = ("off", "daily", "weekly", "monthly", "yearly")
 # Donations: switched OFF until there are accounts. Fill in the URLs (e.g. "https://ko-fi.com/<name>",
 # "https://github.com/sponsors/<name>") and the "Donate" button and tray item appear. Empty = hidden.

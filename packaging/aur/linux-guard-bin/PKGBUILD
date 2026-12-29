@@ -30,7 +30,8 @@ depends=('fuse2'            # the type 2 AppImage runtime mounts the AppImage wi
          'wayland'
          'systemd'          # background user services and timers
          'ca-certificates') # HTTPS for signature and release downloads
-optdepends=('nftables: optional Outbound Control (blocking outgoing connections)'
+optdepends=('pacman-contrib: sudo pacdiff, to review .pacnew and .pacsave files'
+            'nftables: optional Outbound Control (blocking outgoing connections)'
             'python: system Python needed by the optional Outbound Control helper'
             'sudo: firewall and Outbound Control changes from a terminal'
             'iproute2: list listening ports in the security check-up'
@@ -45,12 +46,20 @@ conflicts=('linux-guard-bin')
 replaces=('linux-guard-bin')
 options=('!strip' '!debug')  # the AppImage is a runtime + compressed squashfs; stripping would break it
 source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/Linux-Guard-x86_64.AppImage"
-        "linux-guard.sh")
+        "linux-guard.sh"
+        "90-linux-guard-news.hook"
+        "95-linux-guard-pacnew.hook"
+        "hook-news.sh"
+        "hook-pacnew.sh")
 noextract=("Linux-Guard-${pkgver}-x86_64.AppImage")
 # TODO before releasing 1.2.2: replace the placeholder with the SHA256 of the final published
 # v1.2.2 AppImage (from that release's SHA256SUMS), then regenerate .SRCINFO.
 sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
-            'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938')
+            'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938'
+            '456c97385367f01bbccbed672b6e536adba2daaf92eb9716da33c0827655e86f'
+            'f8b803f8971a891b3ee14f524d1450ad4651cde33a198ebd5c98c82f11fbb9e6'
+            '15f8c05064e3ed0d7e79eb6deb7bf8bea0d49998f8f7a09d79dcb904869493c9'
+            '5f94000abc4c4619955c84d74bf4d09895f830ca0d1c7ab9755552026a527f02')
 
 prepare() {
   # Take the desktop file, the icons, the metainfo and the licences out of the AppImage itself,
@@ -92,6 +101,12 @@ package() {
     install -Dm644 "$appdir/usr/share/metainfo/${appid}.appdata.xml" \
       "$pkgdir/usr/share/metainfo/${appid}.appdata.xml"
   fi
+
+  # pacman hooks: Arch news before an upgrade, .pacnew/.pacsave after it
+  install -Dm644 "$srcdir/90-linux-guard-news.hook" "$pkgdir/usr/share/libalpm/hooks/90-linux-guard-news.hook"
+  install -Dm644 "$srcdir/95-linux-guard-pacnew.hook" "$pkgdir/usr/share/libalpm/hooks/95-linux-guard-pacnew.hook"
+  install -Dm755 "$srcdir/hook-news.sh" "$pkgdir/usr/lib/linux-guard/hook-news.sh"
+  install -Dm755 "$srcdir/hook-pacnew.sh" "$pkgdir/usr/lib/linux-guard/hook-pacnew.sh"
 
   # licences and notices of Linux Guard and everything bundled in the AppImage
   install -dm755 "$pkgdir/usr/share/licenses/$pkgname"

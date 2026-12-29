@@ -206,6 +206,64 @@ as well as game companions, game tools and VR programs. Viewing and watching nee
 Read the [Outbound Watch guide](docs/OUTBOUND-WATCH.md) and the
 [Bazzite test plan](docs/OUTBOUND-WATCH-BAZZITE-TEST.md).
 
+
+## Arch news and .pacnew files
+
+On Arch Linux and Arch-based systems only (Arch, EndeavourOS, Manjaro, CachyOS, Garuda and similar),
+Linux Guard can watch the official [Arch Linux news](https://archlinux.org/news/). On other systems
+this stays hidden and does nothing.
+
+- Once a day, and when the window starts, it reads https://archlinux.org/feeds/news/.
+- A post is marked **IMPORTANT** when it asks for manual intervention, or when it mentions a package
+  that is installed on this computer (`pacman -Qq`). The matching installed packages are listed.
+- New posts get a desktop notification. Important ones are marked IMPORTANT.
+- The **Arch news** tab lists recent posts with the date, title, IMPORTANT badge and matched packages.
+  **Open link** opens the selected post.
+- Terminal: `linux-guard arch-news` (add `--all` for every saved post).
+- Turn it off with `linux-guard settings arch-news off`, or in Settings.
+
+After an update, pacman may leave `*.pacnew` (a new config you should review) or `*.pacsave`
+(an old config) instead of overwriting a file you edited. Linux Guard looks under `/etc` without
+changing anything, lists the path and date, and notifies you when a new one appears.
+Review and merge them yourself:
+
+```bash
+sudo pacman -S pacman-contrib
+sudo pacdiff
+```
+
+Until you choose an action, Linux Guard only lists these files and does not change them.
+Terminal: `linux-guard pacnew`, or the same list under `linux-guard arch-news`.
+
+Double-click a `.pacnew` or `.pacsave` in the Arch news tab to open a side-by-side comparison.
+The left side is **Your current settings** and the right side is **New settings from the update**
+(for a `.pacsave`, the right side is the saved old settings). Changed lines are highlighted,
+line numbers are shown, the two sides scroll together, and **Show only differences** hides the
+lines that match. The viewer is read-only. If a file cannot be read, **Read with administrator
+rights** asks for your password, and only after you click it.
+
+- **Keep mine** removes the `.pacnew` or `.pacsave` after you confirm, and keeps a timestamped backup of it.
+- **Use new** replaces your current settings with the new file after you confirm, and keeps a timestamped backup of the old settings.
+- **Merge with pacdiff** only shows the command `sudo pacdiff`. It does not run it.
+
+If the files are owned by root, the change is made with the same administrator helper Linux Guard
+already uses (`pkexec` in the window). Nothing is changed unless you click a button and confirm.
+
+### Pacman hooks
+
+The Arch package installs two hooks in `/usr/share/libalpm/hooks/`:
+
+- `90-linux-guard-news.hook` runs before an upgrade. It prints unread IMPORTANT Arch news and the link.
+  If **Pause updates when there's unread important Arch news** is on (it is off by default), the update
+  stops only when such unread news was found. It tells you to mark the news read with
+  `linux-guard arch-news --mark-read`, or to turn the setting off. If the computer is offline, or the
+  check fails, the update continues.
+- `95-linux-guard-pacnew.hook` runs after an install or upgrade. It lists `.pacnew` and `.pacsave`
+  files created by that update and tells you to run `sudo pacdiff`. It also tries to show a desktop
+  notification for the logged-in user.
+
+The hooks do not merge or delete config files.
+
 ## Master password
 
 An optional master password protects changes to Linux Guard's protection and settings. Linux Guard stores only

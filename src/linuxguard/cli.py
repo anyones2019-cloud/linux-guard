@@ -8,7 +8,7 @@ from . import __version__, APP_NAME, theme
 from .common import (ensure_dirs, load_config, save_config, delete_label, DELETE_CHOICES, read_log, read_state,
                      downloads_dir, watch_dirs, log_action, notify, write_state, valid_time, DATA, HOME, SCHEDULES,
                      WEEKDAYS)
-from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media, updater, pkgscan
+from . import engine, quarantine, firewall, watch, emailscan, checkup, desktop, killer, lock, media, updater, pkgscan, arch_news
 
 EXE = "Linux-Guard-x86_64.AppImage"
 LAST_TEST_DETS = []
@@ -185,6 +185,8 @@ def cmd_update(quiet=False, auto=False):
             say(msg)
         quarantine.purge_due()
         updater.check(notify_user=True)    # once a day at most; one pop-up per new version; quiet when offline
+        arch_news.refresh(notify_user=True)  # Arch news, once a day, only on Arch-based systems
+        arch_news.check_pacnew(notify_user=True)
         return 0                   # a missed refresh is not an error for the timer
     ok, msgs = engine.update_all(out=(lambda *a: None) if quiet else say)
     quarantine.purge_due()
@@ -447,6 +449,9 @@ def status_lines():
                                          f" - {' and '.join(kinds)}, {cfg.get('media_scan_type')} scan") if kinds else "OFF"))
     L.append("  Master password  : " + ("set" if lock.is_set() else "not set"))
     L.append("  " + updater.status_line())
+    an = arch_news.status_line()
+    if an:
+        L.append("  " + an)
     st = firewall.status()
     L.append("  Firewall         : " + firewall.summary(st))
     items = quarantine.list_items()
@@ -475,6 +480,7 @@ def cmd_settings(args):
         say("Change with e.g.: settings auto-delete 7 | settings yara quarantine | settings email thunderbird")
         say("             settings scan-update on|off | settings update-interval 60 (minutes)")
         say("             settings update-check on|off | settings tray-minimize on|off | settings tray-autostart on|off")
+        say("             settings arch-news on|off   (Arch news watch, Arch-based systems only)")
         return 0
     key, val = args[0], (args[1] if len(args) > 1 else "")
     if not unlock("settings"):
@@ -497,7 +503,7 @@ def cmd_settings(args):
             say("scan-update must be on or off")
             return 2
         cfg["update_before_scan"] = val == "on"
-    elif key in ("update-check", "tray-minimize", "tray-autostart"):
+    elif key in ("update-check", "tray-minimize", "tray-autostart", "arch-news", "arch-news-pause"):
         if val not in ("on", "off"):
             say(f"{key} must be on or off")
             return 2
@@ -1123,6 +1129,13 @@ def main(argv=None):
     rb.add_argument("--no-browser", action="store_true", help="only print, don't open the web page")
     sub.add_parser("packages", help="Package Guard: screen cached AUR recipes, audit Flatpak and Snap permissions")
     sp = sub.add_parser("scan-pkg", help="Package Guard: screen a PKGBUILD or .install file (or folder) before building")
+    an = sub.add_parser("arch-news", help="Arch news: recent official Arch Linux news (Arch-based systems only)")
+    an.add_argument("--all", action="store_true", help="show every saved post, not only the recent ones")
+    an.add_argument("--mark-read", action="store_true", help="mark the saved Arch news as read")
+    an.add_argument("--hook-pre", action="store_true", help=argparse.SUPPRESS)
+    an.add_argument("--hook-post", action="store_true", help=argparse.SUPPRESS)
+    an.add_argument("--hook-snapshot", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("pacnew", help="list .pacnew and .pacsave files under /etc (Arch-based systems only)")
     sp.add_argument("path", help="PKGBUILD, .install file, or a folder that holds them")
     from . import outbound_cli
     outbound_cli.add_parser(sub)
@@ -1203,6 +1216,28 @@ def main(argv=None):
             return cmd_packages()
         if c == "scan-pkg":
             return cmd_scan_pkg(a.path)
+        if c == "arch-news":
+            if a.hook_snapshot:
+                arch_news.snapshot_pacnew()
+                return 0
+            if a.hook_pre:
+                return arch_news.hook_pre()
+            if a.hook_post:
+                return arch_news.hook_post()
+            if a.mark_read:
+                say(arch_news.mark_read())
+                return 0
+            for ln in arch_news.listing(show_all=a.all):
+                say(ln)
+            if arch_news.is_arch():
+                say("")
+                for ln in arch_news.pacnew_lines(notify_user=False):
+                    say(ln)
+            return 0
+        if c == "pacnew":
+            for ln in arch_news.pacnew_lines(notify_user=False):
+                say(ln)
+            return 0
         if c == "startup":
             return cmd_startup()
         if c == "test":

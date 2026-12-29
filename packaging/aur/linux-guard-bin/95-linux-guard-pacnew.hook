@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Type = Package
+Target = *
+
+[Action]
+Description = Linux Guard: checking for new .pacnew and .pacsave files...
+When = PostTransaction
+Exec = /usr/lib/linux-guard/hook-pacnew.sh

@@ -52,7 +52,7 @@
   <releases>
     <release version="1.2.2" date="2026-12-29">
       <description>
-        <p>The version is shown under the Linux Guard name in the main window header and in the window title.</p>
+        <p>The version is shown under the Linux Guard name in the main window header and in the window title. On Arch Linux, Linux Guard watches Arch news, lists .pacnew and .pacsave files, and can compare them side by side. The Arch package also adds pacman hooks for those checks.</p>
       </description>
     </release>
     <release version="1.2.1" date="2026-12-29">

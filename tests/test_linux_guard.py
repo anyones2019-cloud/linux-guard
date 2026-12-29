@@ -402,7 +402,10 @@ class T60Gui(unittest.TestCase):
             app.processEvents()
             time.sleep(0.05)
         app.processEvents()
-        self.assertEqual(w.tabs.count(), 6)   # + Package Guard tab (1.1.0) + Outbound Watch (1.2.0)
+        self.assertEqual(w.tabs.count(), 7)   # + Package Guard (1.1.0) + Outbound Watch (1.2.0) + Arch news (1.2.2)
+        from linuxguard import arch_news
+        arch_i = w.tabs.indexOf(w.arch_tab)
+        self.assertEqual(w.tabs.isTabVisible(arch_i), arch_news.is_arch())
         self.assertTrue(w.b_fw.text())
         deadline = time.time() + 30
         while w.status_worker and w.status_worker.isRunning() and time.time() < deadline:

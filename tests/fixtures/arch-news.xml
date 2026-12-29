@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>Arch Linux: Recent news updates</title><link>https://archlinux.org/news/</link><description>The latest and greatest news from the Arch Linux distribution.</description><atom:link href="https://archlinux.org/feeds/news/" rel="self"/><language>en-us</language><lastBuildDate>Thu, 24 Dec 2026 19:10:55 +0000</lastBuildDate><item><title>gcc-libs to be replaced by libgcc, libstdc++, etc. by next gcc release</title><link>https://archlinux.org/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/</link><description>&lt;p&gt;Check your &lt;code&gt;pacman -Qi gcc-libs&lt;/code&gt; "Required By" section. If there are still AUR packages depending on them
+please point their maintainer to this news item.&lt;/p&gt;
+&lt;p&gt;gcc-libs has been replaced by:
+&lt;code&gt;libasan
+libatomic
+libgfortran
+libgcc
+libgomp
+liblsan
+libobjc
+libquadmath
+libstdc++
+libtsan
+libubsan&lt;/code&gt;
+but kept for some time to ease migration. This split makes packaging more granular and allows for smaller container
+and VM images. The migration of the main repos is done, so we'll remove gcc-libs with the next gcc release.
+Please migrate your packages!&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Frederik Schwan</dc:creator><pubDate>Thu, 24 Dec 2026 19:10:55 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-12-24:/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/</guid></item><item><title>Delays in onboarding</title><link>https://archlinux.org/news/delays-in-onboarding/</link><description>&lt;p&gt;Onboarding of new users to our &lt;a href="https://gitlab.archlinux.org"&gt;GitLab&lt;/a&gt; has been slow over the past months, with many new accounts still stuck in the process.
+We are currently working on resolving this matter.&lt;/p&gt;
+&lt;p&gt;The underlying problems are a tricky combination of social and technical problems. 
+We know that this is a frustrating situation, for users and staff alike. 
+To everyone stuck in the process: We are sorry that it takes so long.
+Please bear with us while we sort this out.&lt;/p&gt;
+&lt;p&gt;For further details, please refer to &lt;a href="https://lists.archlinux.org/archives/list/arch-dev-public@lists.archlinux.org/thread/XLMFCW5GRISZVKYQHTQHJOWXLTSIYP3J/"&gt;this email&lt;/a&gt;.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">David Runge</dc:creator><pubDate>Tue, 08 Dec 2026 15:42:33 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-12-08:/news/delays-in-onboarding/</guid></item><item><title>Update to php ≥ 8.5.12 and/or php-legacy ≥ 8.3.36 to prevent remote code execution</title><link>https://archlinux.org/news/update-to-php-8512-andor-php-legacy-8336-to-prevent-remote-code-execution/</link><description>&lt;p&gt;PHP versions prior to 8.5.12 and 8.3.36 are affected by &lt;a href="https://www.cve.org/CVERecord?id=CVE-2026-109618"&gt;CVE-2026-109618&lt;/a&gt; and &lt;a href="https://www.cve.org/CVERecord?id=CVE-2026-109619"&gt;CVE-2026-109619&lt;/a&gt;, which allow for remote code execution.&lt;/p&gt;
+&lt;p&gt;For any system publicly exposing a PHP application with the help of a prior version of PHP, we urge users to upgrade those systems to the latest available version of PHP (php ≥ 8.5.12 and php-legacy ≥ 8.3.36) immediately.&lt;/p&gt;
+&lt;p&gt;Edit: For further details and instructions, please refer to the Arch Linux Security Advisories &lt;a href="https://security.archlinux.org/ASA-202610-1"&gt;ASA-202610-1&lt;/a&gt; and &lt;a href="https://security.archlinux.org/ASA-202610-2"&gt;ASA-202610-2&lt;/a&gt;.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">David Runge</dc:creator><pubDate>Wed, 21 Oct 2026 13:58:42 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-10-21:/news/update-to-php-8512-andor-php-legacy-8336-to-prevent-remote-code-execution/</guid></item><item><title>Update to ca-certificates-mozilla ≥ 3.131.1-1 to prevent man-in-the-middle attacks</title><link>https://archlinux.org/news/update-to-ca-certificates-mozilla-31311-1-to-prevent-man-in-the-middle-attacks/</link><description>&lt;p&gt;On 2026-10-20 it was revealed, that &lt;a href="https://emudhra.we-have-a-problem.com/"&gt;several certificates of the eMudhra intermediate Certificate Authority have been compromised&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;The compromised certificates have been removed/invalidated with ca-certificates-mozilla ≥ 3.131.1-1.&lt;/p&gt;
+&lt;p&gt;Without an update to this central certificate bundle, systems are susceptible to man-in-the-middle attacks.
+As such, we urge everyone to upgrade their systems immediately.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">David Runge</dc:creator><pubDate>Wed, 21 Oct 2026 13:52:37 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-10-21:/news/update-to-ca-certificates-mozilla-31311-1-to-prevent-man-in-the-middle-attacks/</guid></item><item><title>Mkinitcpio &gt;=42 requires manual intervention for TPM2-based unlocking of LUKS devices</title><link>https://archlinux.org/news/mkinitcpio-42-requires-manual-intervention-for-tpm2-based-unlocking-of-luks-devices/</link><description>&lt;p&gt;Starting with package version &lt;code&gt;42-1&lt;/code&gt;, the mkinitcpio systemd hook now includes &lt;code&gt;systemd-pcrosseparator.service&lt;/code&gt; (as &lt;a href="https://github.com/systemd/systemd/blob/1f9d56a7ab1d814044ac02939b42fd0efb99a8ab/NEWS#L69"&gt;intended by systemd v261&lt;/a&gt;).&lt;/p&gt;
+&lt;p&gt;This affects the measurements of PCR values &lt;code&gt;0-7&lt;/code&gt;, &lt;code&gt;9&lt;/code&gt; and &lt;code&gt;12-14&lt;/code&gt;.
+If you configured the systemd hook and unlock LUKS partitions, that depend on these values, you need to re-enroll the &lt;a href="https://wiki.archlinux.org/title/Trusted_Platform_Module"&gt;TPM2&lt;/a&gt; in use.&lt;/p&gt;
+&lt;p&gt;For guidance, please refer to &lt;a href="https://man.archlinux.org/man/systemd-cryptenroll.1"&gt;systemd-cryptenroll(1)&lt;/a&gt;, or the &lt;a href="https://wiki.archlinux.org/title/Systemd-cryptenroll"&gt;ArchWiki article on systemd-cryptenroll&lt;/a&gt;, when using pinned values.
+Refer to &lt;a href="https://man.archlinux.org/man/core/systemd/systemd-pcrlock.8"&gt;systemd-pcrlock(8)&lt;/a&gt;, when relying on custom policies and a disabled &lt;code&gt;systemd-pcrlock-make-policy.service&lt;/code&gt;.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">David Runge</dc:creator><pubDate>Tue, 22 Sep 2026 09:09:27 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-09-22:/news/mkinitcpio-42-requires-manual-intervention-for-tpm2-based-unlocking-of-luks-devices/</guid></item><item><title>virtualbox-ext-vnc &gt;= 7.2.12-2 requires manual intervention</title><link>https://archlinux.org/news/virtualbox-ext-vnc-7212-2-requires-manual-intervention/</link><description>&lt;p&gt;Previously, we installed its contents in a way that made &lt;code&gt;pacman&lt;/code&gt; not
+aware of the files (using &lt;code&gt;VBoxManage extpack install ...&lt;/code&gt; from an
+install script). To mitigate issues during upgrade, you can use one of
+the following methods:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Uninstall &lt;code&gt;virtualbox-ext-vnc&lt;/code&gt; before upgrading the system, then
+installing it again.&lt;/li&gt;
+&lt;li&gt;Run &lt;code&gt;VBoxManage extpack uninstall 'VNC'&lt;/code&gt; as root before upgrading the
+system.&lt;/li&gt;
+&lt;li&gt;Instruct &lt;code&gt;pacman&lt;/code&gt; once to overwrite the existing files:&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;code&gt;pacman -Syu --overwrite '/usr/lib/virtualbox/ExtensionPacks/VNC/*'&lt;/code&gt;&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Christian Hesse</dc:creator><pubDate>Tue, 21 Jul 2026 13:01:46 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-07-21:/news/virtualbox-ext-vnc-7212-2-requires-manual-intervention/</guid></item><item><title>Active AUR malicious packages incident</title><link>https://archlinux.org/news/active-aur-malicious-packages-incident/</link><description>&lt;p&gt;We are currently experiencing a high volume of malicious package adoptions and updates in the Arch User Repository.&lt;/p&gt;
+&lt;p&gt;We are actively working to track down existing malicious commits and attempting to prevent additional malicious commits from being pushed.
+While this is happening, and while we work to create a more permanent solution, users may see issues with the following:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Creating new accounts on the AUR&lt;/li&gt;
+&lt;li&gt;Pushing package updates&lt;/li&gt;
+&lt;li&gt;Adopting or creating new packages&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;We continue to encourage all users of AUR packages to review &lt;em&gt;all&lt;/em&gt; PKGBUILD and install script changes when updating, especially during this time.
+If you notice suspicious commits to a package that you use, please reach out to Arch staff via the aur-general mailing list with more information.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Campbell Jones</dc:creator><pubDate>Fri, 12 Jun 2026 18:41:28 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-06-12:/news/active-aur-malicious-packages-incident/</guid></item><item><title>Arch Linux 2026 Leader Election Results</title><link>https://archlinux.org/news/arch-linux-2026-leader-election-results/</link><description>&lt;p&gt;Recently we held our leader elections and after a lively discussion period on the (internal) mailing lists and voting phase with two candidates &lt;a href="https://archlinux.org/people/developers/#anthraxx"&gt;&lt;strong&gt;Levente "anthraxx" Polyák&lt;/strong&gt;&lt;/a&gt; was re-elected as Arch Linux Project Lead.&lt;/p&gt;
+&lt;p&gt;As per &lt;a href="https://wiki.archlinux.org/title/DeveloperWiki:Project_Leader#Election"&gt;our election rules&lt;/a&gt; he is re-elected with the term lasting two years.&lt;/p&gt;
+&lt;p&gt;The role of of the project lead within Arch Linux is connected to &lt;a href="https://wiki.archlinux.org/title/DeveloperWiki:Project_Leader#Roles"&gt;a bunch of
+responsibilities&lt;/a&gt; regarding decision making (when no consensus can be reached), community leadership, Code of Conduct enforcement, handling
+financial matters with SPI and overall project management tasks.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Congratulations to Levente, thank you for stepping up to serve this community and all the best wishes for another successful term! 🥳&lt;/strong&gt;&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Christian Heusel</dc:creator><pubDate>Thu, 04 Jun 2026 12:27:57 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-06-04:/news/arch-linux-2026-leader-election-results/</guid></item><item><title>Breaking changes for all users of `varnish`, which is renamed to `vinyl-cache`</title><link>https://archlinux.org/news/breaking-changes-for-all-users-of-varnish-which-is-renamed-to-vinyl-cache/</link><description>&lt;p&gt;The Varnish project has &lt;a href="https://vinyl-cache.org/organization/on_vinyl_cache_and_varnish_cache.html#org-vinyl-varnish"&gt;renamed itself to Vinyl Cache&lt;/a&gt;.
+We followed this rename with a &lt;a href="https://gitlab.archlinux.org/archlinux/packaging/packages/vinyl-cache"&gt;new &lt;code&gt;vinyl-cache&lt;/code&gt; package&lt;/a&gt;.
+This upgrade results in &lt;a href="https://vinyl-cache.org/docs/9.0/whats-new/upgrading-9.0.html"&gt;breaking changes&lt;/a&gt; and users are advised to study these changes and how it affects them before following the replacement.
+All references to "&lt;code&gt;varnish&lt;/code&gt;" have been changed to "&lt;code&gt;vinyl&lt;/code&gt;" in all binaries and directories.&lt;/p&gt;
+&lt;p&gt;At minimum, users will have to:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;rename &lt;code&gt;/etc/varnish&lt;/code&gt; to &lt;code&gt;/etc/vinyl-cache&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;rename &lt;code&gt;/var/lib/varnish&lt;/code&gt; to &lt;code&gt;/var/lib/vinyl-cache&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;fix up ownership of files inside &lt;code&gt;/var/lib/varnish&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;varnish&lt;/code&gt; becomes &lt;code&gt;vinyl&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;group &lt;code&gt;varnish&lt;/code&gt; becomes &lt;code&gt;vinyl&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;varnishlog&lt;/code&gt; becomes &lt;code&gt;vinyllog&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;vcache&lt;/code&gt; remains the same&lt;/li&gt;
+&lt;li&gt;disable the old &lt;code&gt;varnish.service&lt;/code&gt; and &lt;code&gt;varnishncsa.service&lt;/code&gt; systemd units&lt;/li&gt;
+&lt;li&gt;enable the new &lt;code&gt;vinyl-cache.service&lt;/code&gt; and &lt;code&gt;vinylncsa.service&lt;/code&gt; systemd units&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Meanwhile, the &lt;code&gt;varnish&lt;/code&gt; package has been dropped from &lt;code&gt;[extra]&lt;/code&gt;.
+We're not currently planning to maintain a new &lt;code&gt;varnish&lt;/code&gt; package as it's a different upstream project.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Sven-Hendrik Haase</dc:creator><pubDate>Mon, 25 May 2026 04:58:52 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-05-25:/news/breaking-changes-for-all-users-of-varnish-which-is-renamed-to-vinyl-cache/</guid></item><item><title>kea &gt;= 1:3.0.3-6 update requires manual intervention</title><link>https://archlinux.org/news/kea-1303-6-update-requires-manual-intervention/</link><description>&lt;p&gt;The &lt;code&gt;kea&lt;/code&gt; package has moved all services to run as a dedicated &lt;code&gt;kea&lt;/code&gt; user (instead of &lt;code&gt;root&lt;/code&gt;) for improved security. This change requires permission updates to the runtime files created by the &lt;code&gt;kea&lt;/code&gt; services.&lt;/p&gt;
+&lt;p&gt;Users upgrading from an existing &lt;code&gt;kea&lt;/code&gt; installation should therefore run the following commands after the upgrade:&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;chown kea: /var/lib/kea/* /var/log/kea/* /run/lock/kea/logger_lockfile&lt;/code&gt;&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;systemctl try-restart kea-ctrl-agent.service kea-dhcp{4,6,-ddns}.service&lt;/code&gt;&lt;/p&gt;
+&lt;p&gt;Accounts that need to interact with &lt;code&gt;kea&lt;/code&gt; services files (e.g. lease files under &lt;code&gt;/var/lib/kea&lt;/code&gt;, log files under &lt;code&gt;/var/log/kea&lt;/code&gt; or configuration files under &lt;code&gt;/etc/kea&lt;/code&gt;) should be added to the &lt;code&gt;kea&lt;/code&gt; group.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Robin Candau</dc:creator><pubDate>Tue, 07 Apr 2026 16:50:29 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-04-07:/news/kea-1303-6-update-requires-manual-intervention/</guid></item></channel></rss>

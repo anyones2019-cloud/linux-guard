@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from . import __version__, APP_NAME, display_name, version_title, version_text
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state, write_state,
                      downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS, donate_links)
-from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray, pkgscan
+from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray, pkgscan, arch_news
 
 _STATUS = {"good": "#2e9d4f", "warn": "#d9822b", "bad": "#d64545", "muted": "#7a7a7a"}
 CURRENT_THEME = None
@@ -306,6 +306,7 @@ class Main(QMainWindow):
     update_found = Signal(object)      # a newer release (dict) or None, from the check thread
     instance_cmd = Signal(str)         # "show" from a second start of the program
     gnome_status = Signal(str)         # result of the GNOME tray-extension check (1.0.9)
+    arch_ready = Signal()
 
     def __init__(self, tray_only=False):
         super().__init__()
@@ -448,6 +449,7 @@ class Main(QMainWindow):
         self._build_quarantine_tab()
         self._build_log_tab()
         self._build_packages_tab()
+        self._build_arch_tab()
         from .outbound_gui import OutboundPanel
         self.outbound_panel = OutboundPanel(self)
         self.tabs.addTab(self.outbound_panel, "Outbound Watch")
@@ -476,6 +478,7 @@ class Main(QMainWindow):
         self.run_task("Getting ready", self._t_prepare)
         self.update_found.connect(self.show_update)
         self.gnome_status.connect(self._on_gnome_status)
+        self.arch_ready.connect(self._fill_arch_tab)
         self.instance_cmd.connect(self._on_instance_cmd)
         QTimer.singleShot(0, self._boot)
 
@@ -485,6 +488,7 @@ class Main(QMainWindow):
         self.show_update(updater.available())
         self._init_tray()
         QTimer.singleShot(4000, self._start_update_check)
+        QTimer.singleShot(5000, self._start_arch_news)
 
     def _start_update_check(self):
         def run():
@@ -881,6 +885,13 @@ class Main(QMainWindow):
         self.s_ucheck = QCheckBox("Once a day, check whether a newer Linux Guard is out (only asks GitHub; never installs by itself)")
         self.s_ucheck.setChecked(bool(cfg.get("update_check", True)))
         upd.addRow("Program updates:", self.s_ucheck)
+        self.s_archnews = QCheckBox("On Arch Linux, check Arch news and look for .pacnew / .pacsave files (once a day)")
+        self.s_archnews.setChecked(bool(cfg.get("arch_news", True)))
+        self.s_archpause = QCheckBox("Pause updates when there's unread important Arch news (off by default)")
+        self.s_archpause.setChecked(bool(cfg.get("arch_news_pause", False)))
+        if arch_news.is_arch():
+            upd.addRow("Arch news:", self.s_archnews)
+            upd.addRow("", self.s_archpause)
         p_upd.addLayout(upd)
         p_upd.addStretch(1)
 
@@ -1519,6 +1530,8 @@ class Main(QMainWindow):
         new["media_optical"] = self.s_opt.isChecked()
         new["media_scan_type"] = self.s_mtype.currentData()
         new["update_check"] = self.s_ucheck.isChecked()
+        new["arch_news"] = self.s_archnews.isChecked()
+        new["arch_news_pause"] = self.s_archpause.isChecked()
         new["tray_minimize"] = self.s_tmin.isChecked()
         new["tray_autostart"] = self.s_tauto.isChecked()
         new["appearance"] = self.s_appear.currentData()
@@ -1741,6 +1754,120 @@ class Main(QMainWindow):
         QTimer.singleShot(1500, self.ask_startup)
 
 
+    def _build_arch_tab(self):
+        """Arch news and .pacnew / .pacsave files. Hidden unless this is an Arch-based system."""
+        self.arch_tab = QWidget()
+        lay = QVBoxLayout(self.arch_tab)
+        info = QLabel("Arch news reads the official Arch Linux news feed. A post is marked IMPORTANT when it "
+                      "asks for manual intervention or mentions a package installed on this computer. "
+                      "Below that are .pacnew and .pacsave files left by pacman after an update: review them "
+                      "yourself with sudo pacdiff (from pacman-contrib). Linux Guard never changes or deletes them.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        self.arch_summary = QLabel("Not checked yet.")
+        self.arch_summary.setWordWrap(True)
+        lay.addWidget(self.arch_summary)
+        self.arch_table = table(["Date", "Title", "Flag", "Installed packages"])
+        self.arch_table.horizontalHeader().resizeSection(0, 110)
+        self.arch_table.horizontalHeader().resizeSection(1, 460)
+        self.arch_table.horizontalHeader().resizeSection(2, 110)
+        lay.addWidget(self.arch_table, 1)
+        row = QHBoxLayout()
+        self.b_arch_open = QPushButton("Open link")
+        self.b_arch_open.clicked.connect(self.on_arch_open)
+        self.b_arch_refresh = QPushButton("Check now")
+        self.b_arch_refresh.clicked.connect(self.on_arch_refresh)
+        row.addWidget(self.b_arch_open)
+        row.addWidget(self.b_arch_refresh)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(QLabel(".pacnew / .pacsave files under /etc"))
+        self.pacnew_table = table(["Date", "Kind", "Path"])
+        self.pacnew_table.horizontalHeader().resizeSection(0, 150)
+        self.pacnew_table.horizontalHeader().resizeSection(1, 90)
+        self.pacnew_table.cellDoubleClicked.connect(self.on_pacnew_open)
+        self.pacnew_table.setToolTip("Double-click a file to compare it with your current settings")
+        lay.addWidget(self.pacnew_table, 1)
+        self._arch_items = []
+        self.tabs.addTab(self.arch_tab, "Arch news")
+        if not arch_news.is_arch():
+            self.tabs.setTabVisible(self.tabs.indexOf(self.arch_tab), False)
+
+    def _start_arch_news(self):
+        if not arch_news.enabled():
+            return
+        def run():
+            try:
+                arch_news.refresh(notify_user=True)
+                arch_news.check_pacnew(notify_user=True)
+                self.arch_ready.emit()
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _fill_arch_tab(self):
+        if not hasattr(self, "arch_table") or not arch_news.is_arch():
+            return
+        st = arch_news._annotate(arch_news._load())
+        items = list(st.get("items") or [])
+        self._arch_items = items
+        self.arch_table.setRowCount(0)
+        for it in items:
+            r = self.arch_table.rowCount()
+            self.arch_table.insertRow(r)
+            vals = [it.get("date") or "", it.get("title") or "",
+                    "IMPORTANT" if it.get("important") else "",
+                    ", ".join(it.get("matched") or [])]
+            for c, v in enumerate(vals):
+                self.arch_table.setItem(r, c, QTableWidgetItem(v))
+        pn = arch_news.check_pacnew(notify_user=False) if arch_news.enabled() else {"files": []}
+        self.pacnew_table.setRowCount(0)
+        for f in pn.get("files") or []:
+            r = self.pacnew_table.rowCount()
+            self.pacnew_table.insertRow(r)
+            for c, v in enumerate([f.get("date") or "", f.get("kind") or "", f.get("path") or ""]):
+                self.pacnew_table.setItem(r, c, QTableWidgetItem(v))
+        n_imp = sum(1 for it in items if it.get("important"))
+        if not arch_news.enabled():
+            self.arch_summary.setText("Arch news watch is OFF. Turn it on in Settings.")
+        elif st.get("error"):
+            self.arch_summary.setText("Could not refresh Arch news: " + str(st.get("error")))
+        else:
+            self.arch_summary.setText(f"{len(items)} saved post(s), {n_imp} important. "
+                                      f"{self.pacnew_table.rowCount()} .pacnew / .pacsave file(s).")
+
+    def on_arch_refresh(self):
+        if not arch_news.enabled():
+            self._fill_arch_tab()
+            return
+        def run():
+            try:
+                arch_news.refresh(force=True, notify_user=False)
+                arch_news.check_pacnew(notify_user=False)
+            except Exception:
+                pass
+            self.arch_ready.emit()
+        threading.Thread(target=run, daemon=True).start()
+
+    def on_pacnew_open(self, row, _col=0):
+        item = self.pacnew_table.item(row, 2)
+        if item is None:
+            return
+        from .pacnew_gui import CompareDialog
+        dlg = CompareDialog(item.text(), self)
+        dlg.exec()
+        self._fill_arch_tab()
+
+    def on_arch_open(self):
+        row = self.arch_table.currentRow()
+        if row < 0 or row >= len(self._arch_items):
+            self.statusBar().showMessage("Select an Arch news post first.", 6000)
+            return
+        link = self._arch_items[row].get("link") or ""
+        if link.startswith("https://"):
+            QDesktopServices.openUrl(QUrl(link))
+
+
 def app_qicon():
     """The penguin as a QIcon with every size the AppImage carries (LG_ICON_DIR/<size>/apps/APP_ID.png),
     so X11 window managers get _NET_WM_ICON and Wayland docks a sharp picture. Falls back to the user's
@@ -1854,6 +1981,7 @@ def _run_quiet(cmd, timeout=3):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
 
 
 def dark_mode(app=None):

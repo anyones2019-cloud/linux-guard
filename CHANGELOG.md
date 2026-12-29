@@ -6,6 +6,29 @@
 The main window header shows the version directly under the Linux Guard name as soon as the app opens,
 and the window title bar shows it too. The tray tooltip and About page show the same name and version.
 
+**ARCH NEWS WATCH!** On Arch Linux and Arch-based systems, Linux Guard reads the official Arch news feed
+once a day and when the app starts. Posts that ask for manual intervention, or that mention a package
+installed on this computer, are marked IMPORTANT, and the installed packages are named. A desktop
+notification announces new posts. See them with the Arch news tab or `linux-guard arch-news`.
+Turn the watch off with `settings arch-news off`. It stays hidden on other systems.
+
+**.PACNEW AND .PACSAVE!** On Arch, Linux Guard looks under /etc for .pacnew and .pacsave files that pacman
+left after an update, lists each path and date, and tells you when new ones appear. Review and merge them
+yourself with `sudo pacdiff` (from the pacman-contrib package). Listing them changes nothing.
+See them in the Arch news tab, or run `linux-guard pacnew`.
+
+**SIDE BY SIDE!** Double-click a .pacnew or .pacsave file to compare it with your current settings.
+Your current settings are on the left and the new settings from the update are on the right, with
+changed lines highlighted, line numbers, scrolling locked together, and a "Show only differences" switch.
+The comparison is read-only until you choose **Keep mine**, **Use new**, or **Merge with pacdiff**.
+Keep mine and Use new ask you to confirm and keep a timestamped backup. Merge with pacdiff only shows
+the command to run. Nothing happens without your click.
+
+**HOOKS ON UPDATE DAY!** The Arch package adds pacman hooks. Before an upgrade, unread IMPORTANT Arch
+news is printed with its link. The optional pause, off by default, stops the update only when unread
+important news was found, and never when the check is offline or fails. After an update, new .pacnew
+and .pacsave files from that update are listed, with a reminder to run `sudo pacdiff`.
+
 ## 1.2.1 - 2026-12-29
 
 **EXTRA! EXTRA! EVERY PROGRAM NOW TELLS YOU ITS MODE IN PLAIN ENGLISH!**
