@@ -50,6 +50,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-29">
+      <description>
+        <p>Outbound Watch: see which programs, games and launchers connect out, and where. Optional Outbound
+        Control lets you allow or block each program. The master password is now kept in root-protected storage,
+        and notifications are quieter and stay visible longer.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-27">
       <description>
         <p>Package Guard: screens AUR build recipes (PKGBUILD and .install files) for suspicious commands, and

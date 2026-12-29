@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - unreleased
+## 1.2.0 - 2026-12-29
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.2.0 WATCHES WHO IS CALLING OUT!**
 
