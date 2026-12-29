@@ -773,15 +773,17 @@ def grouped(conns):
 MODE_TEXT = {"ask": "Always ask", "granted": "Granted", "blocked": "Blocked", "watch": "Auto / watch"}
 
 
-def group_title(c):
+def group_title(c, modes=None):
+    from . import outbound_modes
+    modes = modes or outbound_modes.Context()
     t = f"{c.program}  (user: {c.user})"
     if c.friendly:
         t += f"  [{c.friendly.get('category', '')}]"
     if c.flatpak:
 
         t += f"  [Flatpak: {c.flatpak}]"
-    if c.mode != "watch":
-        t += f"  [mode: {MODE_TEXT.get(c.mode, c.mode)}]"
+    mode = modes.describe(outbound_modes.for_connection(c))["label"]
+    t += f"  [mode: {mode}]"
     return t
 
 
@@ -835,6 +837,9 @@ def list_lines(conns, warnings=()):
         lines.append("No outgoing connections found right now.")
     groups = grouped(conns)
 
+    from . import outbound_modes
+    modes = outbound_modes.Context()
+
     def parent_of(g):
         info = g[0].friendly or {}
         if info.get("category") == outbound_apps.GAMES:
@@ -850,7 +855,7 @@ def list_lines(conns, warnings=()):
             children.setdefault(parent, []).append(g)
 
     def emit(g, indent=""):
-        lines.extend(["", indent + group_title(g[0])])
+        lines.extend(["", indent + group_title(g[0], modes)])
         for c in sorted(g, key=lambda x: (x.level != "telemetry", x.destination, x.remote_ip, x.remote_port, x.pid)):
             lines.append(indent + conn_line(c))
 
@@ -1300,6 +1305,12 @@ class Recorder:
                 e = {"group_events": items}
                 title = ("Linux Guard WARNING: telemetry destinations" if telemetry else
                          f"Linux Guard: {name} contacted {len(items)} new destinations")
+            from . import outbound_modes
+            try:
+                mode_detail = outbound_modes.for_event(items[0])["detail"]
+                body += chr(10) + html.escape(mode_detail)
+            except (OSError, RuntimeError, ValueError):
+                pass
             from . import outbound_alerts
             try:
                 alert = outbound_alerts.add(title, body, urgency, items)

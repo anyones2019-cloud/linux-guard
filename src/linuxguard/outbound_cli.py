@@ -91,6 +91,9 @@ def games_lines(rows, cat):
     blocks = [b for b in blocks if b[0][0]["game"].get("kind") not in ("companion", "tool")]
     blocks.sort(key=lambda b: 0 if b[0][0]["game"].get("kind") == "launcher" and len(b) > 1 else 1)
 
+    from . import outbound_modes
+    modes = outbound_modes.Context()
+
     def emit(r, nested):
         g = r["game"]
         ind = "    " if nested else ""
@@ -100,7 +103,7 @@ def games_lines(rows, cat):
                "tool": "Steam compatibility tool"}.get(kind)
         if tag:
             tags.insert(0, tag)
-        lines.extend(["", f"{ind}{g['name']}  [{', '.join(tags)}]  - {outbound.MODE_TEXT[r['mode']]}  (id: {g['id']})"])
+        lines.extend(["", f"{ind}{g['name']}  [{', '.join(tags)}]  - {modes.describe(outbound_modes.for_game(r))['label']}  (id: {g['id']})"])
         if kind in ("companion", "tool"):
             lines.append(ind + "  " + game_description(g))
             if g.get("companion_for") == "rsi:starcitizen":
@@ -130,6 +133,8 @@ def games_lines(rows, cat):
 
 
 def programs_lines(rows):
+    from . import outbound_modes
+    modes = outbound_modes.Context()
     lines = ["Outbound Watch - all programs"]
     ordered = hierarchy(
         rows, lambda r: r["id"], lambda r: r.get("launcher", ""),
@@ -141,10 +146,7 @@ def programs_lines(rows):
     def emit(r, nested):
         ind = "    " if nested else ""
         badge = "  [NEW / never seen before]" if r.get("never_seen") else ""
-        from . import outbound_grouping as og
-        mode_text = outbound.MODE_TEXT[r["mode"]]
-        if r.get("mode") == "watch" and og.is_browser(r):
-            mode_text = "Browser"
+        mode_text = modes.describe(r)["label"]
         lines.append(f"{ind}{r['name']}  - {mode_text}  (id: {r['id']}){badge}")
         lines.append(f"{ind}  {r['description']}")
         for c in r["connections"]:
@@ -385,7 +387,9 @@ def run(a, say=print):
                 return 1
             raise
         current = control.mode_for(control.load_policy(), key, name)
-        say(f"{name}: {outbound.MODE_TEXT[current]}.")
+        from . import outbound_modes
+        say(f"{name}: " + outbound_modes.Context().describe(
+            {"id": key, "name": name, "mode": current})["label"] + ".")
         if result == "saved":
             say("Saved. Outbound Control is off, so this is not enforced yet. Turn it on with: "
                 "linux-guard outbound control on")

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.1 - unreleased
+
+**EXTRA! EXTRA! EVERY PROGRAM NOW TELLS YOU ITS MODE IN PLAIN ENGLISH!**
+The Mode column always names the actual mode, for example **Auto / watch (quiet: browser)** for Brave,
+**Granted (system updater)** or **Blocked (not enforced — Outbound Control is off)**!
+Green marks Granted, blue marks Auto / watch and red marks Blocked. Tooltips, the details pane and notifications
+explain what the mode means, and the terminal lists use the same words.
+Select a program and the dropdown already shows its current mode; the selection stays when the list refreshes.
+
+**PLANNED — NOT YET IN THIS VERSION**
+- Identify **(unknown program)** entries. Short-lived programs and system-service connections can appear without
+  a name, for example a connection to an Amazon CloudFront IPv6 address. A future improvement is to use the
+  administrator Outbound Control helper to find out which program made those connections.
+
+
 ## 1.2.0 - 2026-12-29
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.2.0 WATCHES WHO IS CALLING OUT!**

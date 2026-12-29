@@ -961,6 +961,8 @@ class Main(QMainWindow):
             "Modes: <b>Granted</b> always allows, <b>Blocked</b> stops outgoing connections, and <b>Auto / watch</b> "
             "(the default for new programs) allows connections and tells you about new destinations. "
             "Always ask is not available yet. System updates and core services are Granted by default.<br>"
+            "The Mode column puts extra details in brackets, such as <b>Auto / watch (quiet: browser)</b>. "
+            "Select a program for an explanation; the dropdown shows its current mode.<br>"
             "To enforce blocking, press <b>Turn on Outbound Control...</b>. <b>Turn off Outbound Control</b> removes "
             "all of its rules. If the control helper stops, connections work normally. "
             "For pop-up questions about each connection, use OpenSnitch.<br>"

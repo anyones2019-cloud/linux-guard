@@ -119,7 +119,7 @@ you added; use the ID shown by the games list. This does not delete the game its
 
 ## Choose what a program may do
 
-Select a program in either view, choose a mode and press **Set mode**. The same modes apply to every program
+Select a program in either view. The dropdown shows that program's current mode; to change it, choose another mode and press **Set mode**. The same modes apply to every program
 and every game. In the terminal:
 
 ```bash
@@ -136,6 +136,26 @@ linux-guard outbound set "Star Citizen" blocked
 New programs start in **Auto / watch**. System updaters and core services (DNS, networking and time
 synchronisation) start as **Granted**. If you try to block one of them, Linux Guard warns you first, and in the
 terminal you must confirm (or add `--yes`). **Use default**, or `default` in the terminal, restores the default.
+
+### Read the Mode column
+The **Mode** column always starts with the program's actual mode. Extra information is in brackets:
+
+| Shown in Mode | Meaning |
+|---|---|
+| **Auto / watch (default)** | You have not chosen a mode. The program is allowed online; new destinations are logged and you are alerted about them. |
+| **Auto / watch (quiet: browser)** | The browser is allowed online and its new destinations are logged; you are only alerted about known tracking servers. |
+| **Granted (system updater)** | Allowed because the program installs Linux, firmware or app updates. |
+| **Granted (core service)** | Allowed because the core service provides networking, website-name lookups or the correct time. |
+| **Granted (Linux Guard itself, can't be blocked)** | Linux Guard is always allowed so it can update itself and check addresses. |
+| **Blocked (enforced)** | Outbound Control is on, and outgoing connections are refused immediately. |
+| **Blocked (not enforced — Outbound Control is off)** | The block is saved, but the program can still connect online until you turn on Outbound Control. |
+| **Always ask (coming soon)** | Not available yet. |
+
+If Outbound Control is installed but has stopped, blocked entries say **Blocked (not enforced — Outbound Control is not running)**.
+Granted is green, Auto / watch is blue and Blocked is red. Hover over a Mode entry, or select the program and
+read the **Mode:** line in the details pane, for a one-sentence explanation.
+`linux-guard outbound list`, `linux-guard outbound programs` and `linux-guard outbound games` show the same
+mode names, and notifications include the explanation. The window keeps your selected program when the list refreshes.
 
 ### Browsers, assistant apps and Linux Guard itself
 Before blocking any web browser, or the Grok Bot or Cursor desktop app, Linux Guard asks:
@@ -308,7 +328,7 @@ Turning off the watch keeps its history and does not turn off Outbound Control.
 
 ### Fewer pop-ups
 
-- **Web browsers** use the **Browser** profile by default. Brave, Firefox, Chrome, Chromium, Vivaldi,
+- **Web browsers** start in **Auto / watch (quiet: browser)** by default. Brave, Firefox, Chrome, Chromium, Vivaldi,
   LibreWolf, Edge, Epiphany (GNOME Web), Falkon, Konqueror and other recognised browsers record new
   destinations without a pop-up. They still warn you about destinations on the telemetry list.
   Grant and Block work as before.
@@ -322,7 +342,7 @@ Turning off the watch keeps its history and does not turn off Outbound Control.
 A notification about a new destination is short and in plain English. It names the program, its category and,
 for a game, its store, for example **Star Citizen (RSI, Game)**, **Brave Browser (Flatpak app)** or
 **rpm-ostree (Linux system update)**. Below that it says in one line what the program is and where it connects.
-If the destination is on the known telemetry list, an extra line says so.
+If the destination is on the known telemetry list, an extra line says so. A final **Mode:** line explains the program's current mode.
 The same explanation appears when you select a program or connection in the Outbound Watch tab, and in
 `linux-guard outbound report`. For a program that is not connected now, the tab shows its earlier connections.
 
@@ -359,7 +379,7 @@ shows notifications such as:
 
 > Linux Guard blocked Brave from connecting to Google
 
-The destination is the owner of the address, its host name, or the address itself if neither is known.
+The destination is the owner of the address, its host name, or the address itself if neither is known. These notifications also include the program's **Mode:** line.
 These notifications also appear in **Recent alerts** and in `linux-guard outbound report --recent`.
 Blocked-connection notifications are limited to one per program per minute; further blocked destinations are
 combined into a summary. Repeated attempts to the same destination are quiet until you unblock and block the

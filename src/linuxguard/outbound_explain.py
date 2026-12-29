@@ -524,15 +524,9 @@ def perform(action, e, unlock=None, confirm=None):
         result = control.set_mode(key, mode, confirmed=confirmed, name=name)
     except (RuntimeError, OSError, ValueError) as ex:
         return False, f"Could not change {name}: {outbound.clean(ex)}"
-    words = {
-        "granted": "Granted. This program may connect out; only telemetry destinations will notify you.",
-        "blocked": "Blocked. Outbound Control will stop this program from connecting out.",
-        "watch": "Auto / watch. This program may connect out, and Linux Guard will notify you about new destinations.",
-    }
-    msg = f"{name}: {words[mode]}"
-    if result == "saved":
-        msg = (f"{name}: your choice ({outbound.MODE_TEXT[mode]}) was saved. "
-               "Outbound Control is off, so the choice is not enforced yet.")
+    from . import outbound_modes
+    d = outbound_modes.Context().describe(dict(e.get("app_info") or {}, id=key, name=name, mode=mode))
+    msg = f"{name}: {d['detail']}"
     return True, msg
 
 

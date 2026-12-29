@@ -178,6 +178,10 @@ as well as game companions, game tools and VR programs. Viewing and watching nee
   System updates and core services are Granted by default.
   Blocking a web browser or the Grok Bot or Cursor app asks for confirmation first, because it can also cut off
   chats with an assistant. Linux Guard's own updates and lookups are always allowed.
+- The **Mode** column shows the actual mode, with extra details in brackets, for example
+  **Auto / watch (quiet: browser)** or **Blocked (not enforced — Outbound Control is off)**.
+  Green means Granted, blue means Auto / watch and red means Blocked. Select a program to read what its mode
+  means and to see that mode already chosen in the dropdown. Terminal lists and notifications use the same wording.
 - **Always ask** is planned for a later version. For interactive questions, use OpenSnitch.
 - Blocking is optional: `linux-guard outbound control on`. Turn it off and remove all its rules with
   `linux-guard outbound control off`. If the helper stops, connections work normally.

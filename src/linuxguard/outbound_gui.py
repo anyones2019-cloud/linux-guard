@@ -4,7 +4,7 @@
 import os, time
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QLineEdit,
                                QTabWidget, QTreeWidget, QTreeWidgetItem, QFileDialog, QMessageBox,
                                QPlainTextEdit, QDialog, QDialogButtonBox, QAbstractItemView, QHeaderView)
@@ -39,6 +39,41 @@ def _icon(name):
     return QIcon.fromTheme(name)
 
 
+MODE_COLORS = {"granted": "#2e9d4f", "watch": "#2878d0", "blocked": "#d64545", "ask": "#7a7a7a"}
+MODE_OPTIONS = (
+    ("Granted - always allowed", "granted"),
+    ("Blocked", "blocked"),
+    ("Auto / watch - allow and notify", "watch"),
+    ("Always ask (coming soon)", "ask"),
+)
+
+
+def _mode_color(mode, widget):
+    from . import theme
+    bg = widget.palette().color(QPalette.Base)
+    fg = theme.parse_color(MODE_COLORS.get(mode, MODE_COLORS["ask"]))
+    return QColor(theme.hexc(theme.readable(fg, (bg.red(), bg.green(), bg.blue()))))
+
+
+def _mode_icon(mode, widget):
+    px = QPixmap(12, 12)
+    px.fill(Qt.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(_mode_color(mode, widget))
+    p.drawEllipse(1, 1, 10, 10)
+    p.end()
+    return QIcon(px)
+
+
+def _show_mode(it, d, widget):
+    it.setText(2, d["label"])
+    it.setToolTip(2, d["detail"])
+    it.setForeground(2, QBrush(_mode_color(d["mode"], widget)))
+    it.setIcon(2, _mode_icon(d["mode"], widget))
+
+
 def _tree():
     t = QTreeWidget()
     t.setHeaderLabels(["Program / destination", "Category / details", "Mode", "Badge"])
@@ -51,9 +86,9 @@ def _tree():
     h.setSectionResizeMode(0, QHeaderView.Interactive)
     h.setSectionResizeMode(1, QHeaderView.Interactive)
     h.setSectionResizeMode(2, QHeaderView.Interactive)
-    t.setColumnWidth(0, 260)
-    t.setColumnWidth(1, 310)
-    t.setColumnWidth(2, 105)
+    t.setColumnWidth(0, 230)
+    t.setColumnWidth(1, 260)
+    t.setColumnWidth(2, 220)
     return t
 
 
@@ -136,13 +171,13 @@ class OutboundPanel(QWidget):
 
         row = QHBoxLayout()
         self.mode = QComboBox()
-        self.mode.addItem("Granted - always allowed", "granted")
-        self.mode.addItem("Blocked", "blocked")
-        self.mode.addItem("Auto / watch - allow and notify", "watch")
-        self.mode.addItem("Always ask - not available yet", "ask")
+        for text, value in MODE_OPTIONS:
+            self.mode.addItem(_mode_icon(value, self), text, value)
         item = self.mode.model().item(self.mode.count() - 1)
         if item is not None:
             item.setEnabled(False)
+        self.mode.setPlaceholderText("Select a program to see its mode")
+        self.mode.setCurrentIndex(-1)
         self.b_set = QPushButton("Set mode")
         self.b_default = QPushButton("Use default")
         self.b_lookup = QPushButton("Look up IP address...")
@@ -257,7 +292,12 @@ class OutboundPanel(QWidget):
         text = f"{n} current outgoing connection(s)."
         if data.get("warnings"):
             text += "  " + " ".join(data["warnings"])
-        self.details.setText(text)
+        if self.selected():
+            if data.get("warnings"):
+                self.details.setText(self.details.text() + chr(10) + " ".join(data["warnings"]))
+                self._detail_text = self.details.text()
+        else:
+            self.details.setText(text)
         if self.pending_alert is not None:
             alert, self.pending_alert = self.pending_alert, None
             self._show_alert(alert, loaded=True)
@@ -309,9 +349,66 @@ class OutboundPanel(QWidget):
                 return not q or matches_search(parent, q) or matches_search(r, q)
         return False
 
+    def _mode_context(self):
+        from . import outbound_modes
+        ctx = getattr(self, "_modes", None)
+        if ctx is None:
+            ctx = self._modes = outbound_modes.Context((self.data or {}).get("control"))
+        return ctx
+
     def render(self, *_):
         if self.data is None:
             return
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        saved = []
+        previous = self.selected()
+        pending = self.mode.currentData()
+        previous_mode = self._mode_context().describe(previous["row"])["mode"] if previous else None
+        for tree in (self.all_tree, self.game_tree):
+            selected = tree.selectedItems()
+            data = selected[0].data(0, Qt.UserRole) if selected else None
+            if isinstance(data, dict) and data.get("row", {}).get("id"):
+                saved.append((tree, dict(data), tree.verticalScrollBar().value()))
+        self._rendering = True
+        try:
+            self._render()
+            for tree, data, scroll in saved:
+                key = data["row"]["id"]
+                parent = child = None
+                it = QTreeWidgetItemIterator(tree)
+                while it.value():
+                    item = it.value()
+                    d = item.data(0, Qt.UserRole)
+                    if isinstance(d, dict) and d.get("row", {}).get("id") == key:
+                        if not d.get("ip") and not d.get("event"):
+                            parent = item
+                        elif data.get("ip") and d.get("ip") == data.get("ip"):
+                            child = item
+                    it += 1
+                target = child or parent
+                if target is not None:
+                    if target is parent and (data.get("event") or data.get("events")):
+                        keep = dict(parent.data(0, Qt.UserRole))
+                        for k in ("ip", "event", "events"):
+                            if k in data:
+                                keep[k] = data[k]
+                        parent.setData(0, Qt.UserRole, keep)
+                    tree.setCurrentItem(target)
+                    target.setSelected(True)
+                    tree.verticalScrollBar().setValue(scroll)
+        finally:
+            self._rendering = False
+        current = self.selected()
+        if current:
+            self._selection()
+            # Keep a choice the user has picked but not applied yet, unless the program's mode changed.
+            if previous and previous["row"]["id"] == current["row"]["id"] and pending is not None:
+                if self._mode_context().describe(current["row"])["mode"] == previous_mode:
+                    self.mode.setCurrentIndex(self.mode.findData(pending))
+        else:
+            self._selection()
+
+    def _render(self):
         if not self.data.get("_icons_resolved"):
             from . import outbound_icons
             # Use a separate index only when this panel's background refresh has not already resolved icons.
@@ -327,7 +424,8 @@ class OutboundPanel(QWidget):
                 pass
             self.data["_icons_resolved"] = True
         from .outbound_games import labels
-        from . import outbound_games
+        from . import outbound_games, outbound_modes
+        self._modes = outbound_modes.Context(self.data.get("control"))
         self.all_tree.clear()
         self.game_tree.clear()
         groups = {}
@@ -349,14 +447,11 @@ class OutboundPanel(QWidget):
             if label:
                 redundant = description.rstrip(".").lower() == label.rsplit(" (", 1)[0].lower()
                 description = label if redundant or not description else f"{label} - {description}"
-            from . import outbound_grouping as og
-            mode_text = outbound.MODE_TEXT.get(r["mode"], r["mode"])
-            if r.get("mode") == "watch" and og.is_browser(r):
-                mode_text = "Browser"
-            it = QTreeWidgetItem([r["name"], description, mode_text, badge])
+            it = QTreeWidgetItem([r["name"], description, "", badge])
             it.setIcon(0, _icon(r.get("icon", "")))
             for i in range(4):
                 it.setToolTip(i, it.text(i))
+            _show_mode(it, self._mode_context().describe(r), self.all_tree)
             it.setData(0, Qt.UserRole, {"row": r, "ip": ""})
             items[r["id"]] = it
             self._add_connections(it, r)
@@ -410,10 +505,11 @@ class OutboundPanel(QWidget):
             if g["launcher"]:
                 detail += (" - used with: " if kind == "vr-tool" else " - launcher: ") + g["launcher"]
             badge = "NEW / never seen before" if r.get("never_seen") else ""
-            it = QTreeWidgetItem([game["name"], detail, outbound.MODE_TEXT.get(g["mode"], g["mode"]), badge])
+            it = QTreeWidgetItem([game["name"], detail, "", badge])
             it.setIcon(0, _icon(r.get("icon", "")))
             for i in range(4):
                 it.setToolTip(i, it.text(i))
+            _show_mode(it, self._mode_context().describe(r), self.game_tree)
             it.setData(0, Qt.UserRole, {"row": r, "ip": "", "source": game.get("source", "")})
             game_items[game["id"]] = it
             self._add_connections(it, r)
@@ -617,6 +713,7 @@ class OutboundPanel(QWidget):
             pseudo = {"program": r.get("name", ""), "app_id": r.get("id", ""), "app_info": ex.metadata(r)}
             lines = [ex.title(pseudo), ex.short(r.get("description") or "", 300)]
             lines.append("No outgoing connections recorded.")
+        lines.insert(1, self._mode_context().describe(r)["detail"])
         if r.get("detail"):
             lines.append("Details: " + ex.short(r["detail"], 160))
         w = control.warning(r["id"], r["name"])
@@ -625,9 +722,15 @@ class OutboundPanel(QWidget):
         return chr(10).join(lines)
 
     def _selection(self, *_):
+        if getattr(self, "_rendering", False):
+            return
         s = self.selected()
         if not s:
             self.detail_timer.stop()
+            for index, (text, value) in enumerate(MODE_OPTIONS):
+                self.mode.setItemText(index, text)
+            self.mode.setCurrentIndex(-1)
+            self.mode.setToolTip("Select a program to see its current mode.")
             return
         r = s["row"]
         from . import outbound_explain as ex
@@ -649,9 +752,12 @@ class OutboundPanel(QWidget):
         else:
             self.detail_timer.stop()
 
-        i = self.mode.findData(r["mode"])
-        if i >= 0:
-            self.mode.setCurrentIndex(i)
+        d = self._mode_context().describe(r)
+        for index, (text, value) in enumerate(MODE_OPTIONS):
+            self.mode.setItemText(index, d["label"] + " — current" if value == d["mode"] else text)
+        i = self.mode.findData(d["mode"])
+        self.mode.setCurrentIndex(i)
+        self.mode.setToolTip(d["detail"])
 
     # ---------------------------------------------------------- actions
     def _unlock(self, action):

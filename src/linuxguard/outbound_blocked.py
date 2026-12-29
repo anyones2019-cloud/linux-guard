@@ -178,6 +178,9 @@ class Notifier:
                 if len(items) > 5:
                     body += chr(10) + f"and {len(items) - 5} more."
                 event = {"group_events": items}
+            from . import outbound_modes
+            mode_detail = outbound_modes.for_event(first)["detail"]
+            body += chr(10) + mode_detail
             body = html.escape(body)
             try:
                 alert = outbound_alerts.add(title, body, "normal", items)

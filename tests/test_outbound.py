@@ -876,7 +876,7 @@ class T11Explanations(Base):
                   "Connects to: incoming.telemetry.mozilla.org", "Known telemetry list"):
             self.assertIn(s, body)
         self.assertEqual({k: v for k, v in event.items() if k != "alert_id"}, events[0])
-        self.assertLessEqual(len(body.splitlines()), 4)
+        self.assertLessEqual(len(body.splitlines()), 5)
         report = "\n".join(outbound.report_lines())
         for line in E.explain(events[0]):
             self.assertIn(line, report)
@@ -2484,6 +2484,184 @@ class T20FinalFixes(Base):
             d.close()
         self.assertIsNotNone(app)
 
+
+
+class T21ModeDisplay(Base):
+    OFF = {"installed": False, "enabled": False}
+    ON = {"installed": True, "enabled": True}
+
+    def save(self, programs):
+        write(C.policy_file(), {"default": "watch", "programs": programs})
+
+    def test_every_mode_has_a_plain_name_and_explanation(self):
+        from linuxguard import outbound_modes as M
+        self.save({"app:allowed": "granted", "app:bad": "blocked", "app:watched": "watch",
+                   "steam:1": "blocked", "update:blocked": "blocked"})
+        cases = [
+            ("flatpak:com.brave.Browser", "watch", "Auto / watch (quiet: browser)", "as a browser"),
+            ("app:new", "watch", "Auto / watch (default)", "by default"),
+            ("app:watched", "watch", "Auto / watch", "new destinations are logged"),
+            ("app:allowed", "granted", "Granted", "allowed online"),
+            ("update:rpm-ostree", "granted", "Granted (system updater)", "installs Linux"),
+            ("core:systemd-resolved", "granted", "Granted (core service)", "core service"),
+            ("app:linux-guard", "granted", "Granted (Linux Guard itself, can't be blocked)", "can't be blocked"),
+            ("app:bad", "blocked", "Blocked (not enforced — Outbound Control is off)", "can still connect"),
+            ("update:blocked", "blocked", "Blocked (not enforced — Outbound Control is off)", "not enforced"),
+            ("app:ask", "ask", "Always ask (coming soon)", "not available yet"),
+        ]
+        off = M.Context(self.OFF)
+        for key, mode, label, meaning in cases:
+            with self.subTest(key=key):
+                d = off.describe({"id": key, "name": key, "mode": mode})
+                self.assertEqual(d["label"], label)
+                self.assertEqual(d["mode"], mode)
+                self.assertTrue(d["detail"].startswith(f"Mode: {label} — "))
+                self.assertIn(meaning, d["detail"])
+        on = M.Context(self.ON).describe({"id": "app:bad", "name": "bad", "mode": "blocked"})
+        self.assertEqual(on["label"], "Blocked (enforced)")
+        self.assertIn("refused immediately", on["detail"])
+        stopped = M.Context({"installed": True, "enabled": False}).describe(
+            {"id": "app:bad", "name": "bad", "mode": "blocked"})
+        self.assertIn("not enforced — Outbound Control is not running", stopped["label"])
+
+    def sample(self):
+        f = self.f
+        write(f.home / "Games/One/one", b"\x7fELF", exe=True)
+        f.process(1, "one", [f.sock("198.51.100.1", lport=41001)], exe=str(f.home / "Games/One/one"))
+        f.process(2, "brave", [f.sock("198.51.100.2", lport=41002)], exe="/usr/bin/brave",
+                  env={"FLATPAK_ID": "com.brave.Browser"})
+        f.process(3, "curl", [f.sock("198.51.100.3", lport=41003)], exe="/usr/bin/curl")
+        cat = f.catalog()
+        cs = outbound.classify(self.collect(cat))
+        return cat, cs
+
+    def test_cli_and_notifications_use_the_same_mode_wording(self):
+        from linuxguard import outbound_cli, outbound_explain as E, outbound_modes as M
+        cat, cs = self.sample()
+        game = next(g["id"] for g in cat.games.values() if g["name"] == "One")
+        self.save({game: "blocked", "app:curl": "granted"})
+        cs = outbound.classify(self.collect(cat))
+        with mock.patch.object(C, "status", return_value=self.OFF), \
+             mock.patch.object(C, "SOCK", self.f.root / "missing.sock"), \
+             mock.patch.object(C, "installed", return_value=False):
+            listing = "\n".join(outbound.list_lines(cs))
+            programs = "\n".join(outbound_cli.programs_lines(outbound.all_programs(cs, cat)))
+            games = "\n".join(outbound_cli.games_lines(outbound.game_rows(cs, cat), cat))
+            for text in (listing, programs, games):
+                self.assertIn("Blocked (not enforced — Outbound Control is off)", text)
+            for text in (listing, programs):
+                self.assertIn("Auto / watch", text)
+                self.assertIn("Granted", text)
+
+            notes = []
+            c = self.conn("curl2")
+            outbound.Recorder(lambda *a: notes.append(a)).record(outbound.classify([c]))
+            self.assertIn("Mode: Auto / watch (default) — allowed online", notes[0][1])
+
+            brave = {"program": "Brave", "app_id": "flatpak:com.brave.Browser", "mode": "watch",
+                     "remote_ip": "198.51.100.8"}
+            notes = []
+            b = self.conn("Brave", ip="198.51.100.8", app_id="flatpak:com.brave.Browser",
+                          known_hosts=["incoming.telemetry.mozilla.org"])
+            outbound.Recorder(lambda *a: notes.append(a)).record(outbound.classify([b]))
+            self.assertTrue(notes)
+            self.assertIn("Mode: Auto / watch (quiet: browser)", notes[0][1])
+
+            ok, msg = E.perform("grant", brave, unlock=lambda: True)
+            self.assertTrue(ok, msg)
+            self.assertIn("Mode: Granted — allowed online", msg)
+            ok, msg = E.perform("watch", brave, unlock=lambda: True)
+            self.assertTrue(ok, msg)
+            self.assertIn("Mode: Auto / watch (quiet: browser)", msg)
+
+    def test_gui_colours_details_and_dropdown_follow_selection(self):
+        try:
+            from PySide6.QtWidgets import QApplication, QTreeWidgetItemIterator
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+
+        def row(key, name, mode, category=A.NATIVE):
+            info = A._result(key, name, category, name + ".")
+            info.update(mode=mode, connections=[], never_seen=False)
+            return info
+
+        self.save({"app:allowed": "granted", "app:bad": "blocked"})
+        rows = [
+            row("flatpak:com.brave.Browser", "Brave", "watch", A.FLATPAK),
+            row("app:allowed", "Allowed", "granted"),
+            row("app:bad", "Bad", "blocked"),
+            row("update:rpm-ostree", "Updates", "granted"),
+        ]
+        game_info = row("steam:761890", "Albion Online", "blocked", A.GAMES)
+        game = {"id": "steam:761890", "name": "Albion Online", "kind": "game", "launcher": "",
+                "source": "Steam", "store": "Steam", "paths": []}
+        rows.append(game_info)
+        games = [{"game": game, "mode": "blocked", "launcher": "", "connections": []}]
+
+        def find(tree, key):
+            it = QTreeWidgetItemIterator(tree)
+            while it.value():
+                v = it.value()
+                d = v.data(0, Qt_role())
+                if d and d["row"]["id"] == key and not d.get("ip"):
+                    return v
+                it += 1
+            self.fail("missing " + key)
+
+        def Qt_role():
+            from PySide6.QtCore import Qt
+            return Qt.UserRole
+
+        with mock.patch.object(gui.Main, "run_task", return_value=False):
+            w = gui.Main()
+        try:
+            p = w.outbound_panel
+            self.assertEqual(p.mode.currentIndex(), -1)
+            data = {"all": rows, "games": games, "warnings": [], "control": self.OFF,
+                    "_icons_resolved": True}
+            p.show_data(data)
+            expected = [
+                ("flatpak:com.brave.Browser", "watch", "Auto / watch (quiet: browser)"),
+                ("app:allowed", "granted", "Granted"),
+                ("app:bad", "blocked", "Blocked (not enforced — Outbound Control is off)"),
+                ("update:rpm-ostree", "granted", "Granted (system updater)"),
+            ]
+            colors = {}
+            for key, mode, label in expected:
+                it = find(p.all_tree, key)
+                self.assertEqual(it.text(2), label)
+                self.assertFalse(it.icon(2).isNull())
+                p.all_tree.setCurrentItem(it)
+                it.setSelected(True)
+                p._selection()
+                self.assertEqual(p.mode.currentData(), mode)
+                self.assertIn(it.toolTip(2), p.details.text())
+                self.assertEqual(p.mode.toolTip(), it.toolTip(2))
+                colors[mode] = it.foreground(2).color()
+            g, b, r = colors["granted"], colors["watch"], colors["blocked"]
+            self.assertGreater(g.green(), g.red())
+            self.assertGreater(b.blue(), b.red())
+            self.assertGreater(r.red(), r.blue())
+
+            p.views.setCurrentWidget(p.game_tree)
+            it = find(p.game_tree, "steam:761890")
+            p.game_tree.setCurrentItem(it)
+            it.setSelected(True)
+            p._selection()
+            self.assertEqual(it.text(2), "Blocked (not enforced — Outbound Control is off)")
+            self.assertEqual(p.mode.currentData(), "blocked")
+            self.assertIn("Mode: Blocked (not enforced", p.details.text())
+
+            data["control"] = self.ON
+            p.show_data(data)
+            self.assertEqual(find(p.game_tree, "steam:761890").text(2), "Blocked (enforced)")
+            self.assertEqual(p.mode.currentData(), "blocked")
+            app.processEvents()
+        finally:
+            w.timer.stop()
+            w.close()
 
 
 if __name__ == "__main__":
