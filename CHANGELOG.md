@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.1 - unreleased
+## 1.2.1 - 2026-12-29
 
 **EXTRA! EXTRA! EVERY PROGRAM NOW TELLS YOU ITS MODE IN PLAIN ENGLISH!**
 The Mode column always names the actual mode, for example **Auto / watch (quiet: browser)** for Brave,
