@@ -1,6 +1,6 @@
 pkgbase = linux-guard
 	pkgdesc = Linux Guard Sentinel (Arch edition): Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)
-	pkgver = 1.2.1
+	pkgver = 1.2.2
 	pkgrel = 1
 	url = https://github.com/anyones2019-cloud/linux-guard
 	arch = x86_64
@@ -40,12 +40,12 @@ pkgbase = linux-guard
 	optdepends = xdg-desktop-portal: desktop portal (colour scheme, file dialogs)
 	conflicts = linux-guard-bin
 	replaces = linux-guard-bin
-	noextract = Linux-Guard-1.2.1-x86_64.AppImage
+	noextract = Linux-Guard-1.2.2-x86_64.AppImage
 	options = !strip
 	options = !debug
-	source = Linux-Guard-1.2.1-x86_64.AppImage::https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.2.1/Linux-Guard-x86_64.AppImage
+	source = Linux-Guard-1.2.2-x86_64.AppImage::https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.2.2/Linux-Guard-x86_64.AppImage
 	source = linux-guard.sh
-	sha256sums = 8c9ae05430f634be70bcde430416eb6e61490061ee47e2ac067978610e7ad75d
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
 	sha256sums = db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938
 
 pkgname = linux-guard

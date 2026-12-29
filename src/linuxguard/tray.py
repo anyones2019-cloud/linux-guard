@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_NAME, __version__, engine, lock, checkup, watch
+from . import APP_NAME, version_title, engine, lock, checkup, watch
 from .common import read_state, write_state, load_config, donate_links
 
 LEVELS = ("ok", "update", "sigs", "threat")            # least to most important
@@ -52,7 +52,7 @@ def tray_state(st, upd=None):
         lines.append(f"Linux Guard {upd['version']} is out")
     if st and not st.get("watch"):
         lines.append("Downloads watch is OFF")
-    head = f"{APP_NAME} {__version__} - {WORDS[level]}"
+    head = f"{version_title()} - {WORDS[level]}"
     return level, "\n".join([head] + lines)
 
 
@@ -95,7 +95,7 @@ class TrayIcon(QObject):
         self.main, self.base = main, base_icon
         self.level, self.upd, self.active = "ok", None, False
         self.tray = QSystemTrayIcon(icon_with_dot(base_icon, "ok"), self)
-        self.tray.setToolTip(f"{APP_NAME} {__version__}")
+        self.tray.setToolTip(version_title())
         self.menu = QMenu()
         self.a_open = self.menu.addAction("Open Linux Guard")
         self.menu.addSeparator()

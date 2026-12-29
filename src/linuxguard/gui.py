@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Linux Guard desktop window (Qt 6 / PySide6; native on Wayland, falls back to X11)."""
-import contextlib, io, os, sys, threading, time, traceback
+import contextlib, html, io, os, sys, threading, time, traceback
 from pathlib import Path
 
 from . import qtlibs
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QDialogButtonBox, QGroupBox, QTimeEdit, QScrollArea, QListWidget, QStackedWidget,
                                QSizePolicy)
 
-from . import __version__, APP_NAME
+from . import __version__, APP_NAME, display_name, version_title, version_text
 from .common import (ensure_dirs, load_config, save_config, DELETE_CHOICES, delete_label, read_log, read_state, write_state,
                      downloads_dir, watch_dirs, log_action, HOME, WEEKDAYS, donate_links)
 from . import engine, quarantine, theme, firewall, watch, emailscan, checkup, cli, killer, desktop, lock, media, updater, gnometray, pkgscan
@@ -313,7 +313,7 @@ class Main(QMainWindow):
         self.tray_only = tray_only      # started by the login entry: tray icon first, window only on request
         self._quitting = False
         self._upd = None
-        self.setWindowTitle(f"{APP_NAME}")
+        self.setWindowTitle(version_title())
         icon = app_qicon()
         if not icon.isNull():
             self.setWindowIcon(icon)
@@ -341,9 +341,17 @@ class Main(QMainWindow):
         v = QVBoxLayout(root)
 
         head = QHBoxLayout()
-        title = QLabel(f"<span style='font-size:20pt; font-weight:700'>{APP_NAME}</span>"
-                       f"&nbsp;&nbsp;<span style='color:{GREY()}'>malware scanner, Downloads watch, email check, firewall</span>")
-        head.addWidget(title)
+        branding = QVBoxLayout()
+        branding.setContentsMargins(0, 0, 0, 0)
+        branding.setSpacing(0)
+        self.header_name = QLabel(f"<span style='font-size:20pt; font-weight:700'>{html.escape(display_name())}</span>")
+        self.header_version = QLabel(f"<span style='font-size:9pt; color:{GREY()}'>{html.escape(version_text())}</span>")
+        branding.addWidget(self.header_name)
+        branding.addWidget(self.header_version)
+        head.addLayout(branding)
+        head.addSpacing(12)
+        description = QLabel(f"<span style='color:{GREY()}'>malware scanner, Downloads watch, email check, firewall</span>")
+        head.addWidget(description, 0, Qt.AlignTop)
         head.addStretch(1)
         v.addLayout(head)
 
@@ -446,7 +454,7 @@ class Main(QMainWindow):
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self._outbound_tab_changed)
         self._build_settings_tab()
-        self.statusBar().showMessage(f"{APP_NAME} {__version__}")
+        self.statusBar().showMessage(version_title())
 
         self.b_file.clicked.connect(self.on_scan_file)
         self.b_folder.clicked.connect(self.on_scan_folder)
@@ -950,7 +958,7 @@ class Main(QMainWindow):
 
         p_about = page("About")
         about = QLabel(
-            f"<b>Linux Guard {__version__}</b> - malware scanner, Downloads watch, email check, firewall.<br><br>"
+            f"<b>{html.escape(version_title())}</b> - malware scanner, Downloads watch, email check, firewall.<br><br>"
             "<b>Engines:</b> ClamAV, Linux Malware Detect and YARA Forge signatures, refreshed before scans when online.<br>"
             "<b>Your files are safe:</b> scanning only reads files. Only a detected file is acted on: "
             "<b>Kill</b> (stop it if it runs), <b>Quarantine</b> (locked, scrambled store), "

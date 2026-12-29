@@ -4,7 +4,7 @@
 # Linux Guard's "install", background services and in-app upgrade all work with the AppImage file.
 
 pkgname=linux-guard
-pkgver=1.2.1
+pkgver=1.2.2
 pkgrel=1
 pkgdesc="Linux Guard Sentinel (Arch edition): Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)"
 arch=('x86_64')
@@ -47,7 +47,9 @@ options=('!strip' '!debug')  # the AppImage is a runtime + compressed squashfs; 
 source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/Linux-Guard-x86_64.AppImage"
         "linux-guard.sh")
 noextract=("Linux-Guard-${pkgver}-x86_64.AppImage")
-sha256sums=('8c9ae05430f634be70bcde430416eb6e61490061ee47e2ac067978610e7ad75d'
+# TODO before releasing 1.2.2: replace the placeholder with the SHA256 of the final published
+# v1.2.2 AppImage (from that release's SHA256SUMS), then regenerate .SRCINFO.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
             'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938')
 
 prepare() {
