@@ -2,21 +2,26 @@
 # Copyright (C) 2026 David Watters
 """Master password: asked before protection is switched off or settings are changed.
 
-Only a salted scrypt hash is kept (config folder, file mode 600); the password itself is never
-written anywhere. This stops someone else at the keyboard from turning Linux Guard off through
-the app. It cannot stop someone who already has your user account in a terminal (they could
-delete the config folder), and it is no defence against root."""
-import hashlib, hmac, json, os, secrets, time
+Only a salted scrypt hash is kept, in a root-owned file under /etc/linux-guard (readable by everyone,
+writable only by root). The password itself is never written anywhere. Changing it needs the
+computer's root password. It protects Linux Guard from changes made by a normal user account;
+it is no defence against the root user itself."""
+import base64, hashlib, hmac, json, os, shlex, stat, secrets, sys, time
+from pathlib import Path
 
 from .common import CONF_DIR, log_action, read_state, write_state
 
-LOCK_FILE = CONF_DIR / "master-password.json"
+SYSTEM_DIR = Path("/etc/linux-guard") / str(os.getuid())
+LOCK_FILE = SYSTEM_DIR / "master-password.json"
+LEGACY_FILE = CONF_DIR / "master-password.json"
+ROOT_UID = 0
 MIN_LEN = 6
 MAX_TRIES = 5            # wrong passwords in a row before a pause
 PAUSE_SECS = 60
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
+_session = {"password": None, "until": 0.0, "record": None}
+_migrated = False
 
-# Actions the password protects (the key is logged; the text is what the user is told).
 ACTIONS = {
     "watch-off": "turn off the Downloads watch",
     "timer-off": "turn off automatic signature updates",
@@ -32,13 +37,66 @@ ACTIONS = {
     "lock-change": "change the master password",
 }
 
+BROKEN = ("The protected master password record is missing or damaged. Linux Guard stays locked. "
+          "Enter your root password to reset the master password with: linux-guard lock reset")
+
+
+def marker_file():
+    return LOCK_FILE.with_name("master-password.enabled")
+
+
+def _exists(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _read(path, protected=True):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not a regular file")
+        if protected:
+            parent = path.parent.lstat()
+            dirs = [parent]
+            if path.parent.parent == SYSTEM_DIR.parent:
+                dirs.append(path.parent.parent.lstat())
+            if (st.st_uid != ROOT_UID or st.st_mode & 0o022 or
+                    any(d.st_uid != ROOT_UID or not stat.S_ISDIR(d.st_mode) or d.st_mode & 0o022
+                        for d in dirs)):
+                raise ValueError("the master password file is not protected by root")
+        d = json.loads(f.read(65536).decode("utf-8"))
+    if not isinstance(d, dict) or not d.get("hash") or not d.get("salt"):
+        raise ValueError("damaged master password file")
+    bytes.fromhex(d["hash"])
+    bytes.fromhex(d["salt"])
+    return d
+
+
+def state():
+    """(status, record). status: none, protected, legacy or broken. Broken means locked."""
+    if _exists(LOCK_FILE):
+        try:
+            return "protected", _read(LOCK_FILE)
+        except (OSError, ValueError, TypeError):
+            return "broken", None
+    if _exists(marker_file()):
+        return "broken", None
+    if _exists(LEGACY_FILE):
+        try:
+            return "legacy", _read(LEGACY_FILE, protected=False)
+        except (OSError, ValueError, TypeError):
+            return "broken", None
+    return "none", None
+
 
 def is_set():
-    try:
-        d = json.loads(LOCK_FILE.read_text())
-        return isinstance(d, dict) and bool(d.get("hash")) and bool(d.get("salt"))
-    except (OSError, ValueError):
-        return False
+    return state()[0] != "none"
 
 
 def _derive(password, salt, kdf=None):
@@ -67,9 +125,147 @@ def check_strength(password):
     return None
 
 
-def set_password(new, current=None):
+ROOT_WRITER = r'''
+import base64, fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+data = json.loads(base64.b64decode(sys.argv[1]))
+lock = Path(data["file"])
+marker = lock.with_name("master-password.enabled")
+folder = lock.parent
+
+def secure(d):
+    if d.is_symlink():
+        sys.exit("Refusing a symbolic link: " + str(d))
+    d.mkdir(mode=0o755, exist_ok=True)
+    os.chown(d, 0, 0)
+    os.chmod(d, 0o755)
+
+def write(p, b):
+    fd, tmp = tempfile.mkstemp(prefix=".master-", dir=str(folder))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chown(tmp, 0, 0)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+secure(folder.parent)
+secure(folder)
+guard = os.open(str(folder / ".write-lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(guard, fcntl.LOCK_EX)
+current = b""
+if lock.is_symlink() or marker.is_symlink():
+    if not data["reset"]:
+        sys.exit("The master password file is a symbolic link; reset the master password.")
+elif lock.is_file():
+    current = lock.read_bytes()
+fingerprint = hashlib.sha256(current).hexdigest() if current else ""
+if not data["reset"]:
+    if fingerprint != data["expected"]:
+        sys.exit("The master password changed in the meantime; nothing was changed.")
+    if not current and marker.exists():
+        sys.exit("The master password record is missing; reset the master password.")
+
+def remove_path(p):
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    else:
+        p.unlink(missing_ok=True)
+
+if data["record"] is None:
+    remove_path(lock)
+    remove_path(marker)
+else:
+    # The marker is written first: an interruption leaves Linux Guard locked.
+    write(marker, b'{"enabled": true}\n')
+    write(lock, (json.dumps(data["record"]) + "\n").encode())
+if shutil.which("restorecon"):
+    subprocess.run(["restorecon", "-RF", str(folder.parent)], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=False)
+'''
+
+
+def root_message(action):
+    return f"Enter your root password to {action}"
+
+
+def _root_change(record, action, gui=False, reset=False):
+    from .firewall import run_as_root
+    message = root_message(action)
+    current = b""
+    try:
+        if LOCK_FILE.is_file() and not LOCK_FILE.is_symlink():
+            current = LOCK_FILE.read_bytes()
+    except OSError:
+        pass
+    data = {"file": str(LOCK_FILE), "record": record, "reset": bool(reset),
+            "expected": hashlib.sha256(current).hexdigest() if current else ""}
+    encoded = base64.b64encode(json.dumps(data).encode()).decode()
+    script = ("#!/bin/bash\nset -e\n/usr/bin/python3 -I -c " + shlex.quote(ROOT_WRITER) + " " +
+              shlex.quote(encoded) + "\n")
+    if not gui:
+        print(message + ".", file=sys.stderr, flush=True)
+    rc, out = run_as_root(script, gui=gui, prompt=message)
+    if rc != 0:
+        detail = (out or "").strip()
+        suffix = f": {detail}" if detail else "."
+        return False, f"{message}. The change was not made" + suffix
+    st, saved = state()
+    if record is None:
+        if _exists(LOCK_FILE) or _exists(marker_file()):
+            return False, "The protected master password was not removed. Linux Guard stays locked."
+    elif st != "protected" or saved != record:
+        return False, "The protected master password could not be verified after saving."
+    _session.update(password=None, until=0.0, record=None)
+    return True, ""
+
+
+def _drop_legacy():
+    try:
+        LEGACY_FILE.unlink(missing_ok=True)
+        return ""
+    except OSError as e:
+        return f" The old copy at {LEGACY_FILE} could not be deleted ({e})."
+
+
+def migrate(gui=False, automatic=False):
+    """Move a password from Linux Guard 1.1 or earlier into the root-owned folder."""
+    global _migrated
+    st, rec = state()
+    if _exists(LOCK_FILE) or _exists(marker_file()):
+        if st == "protected" and _exists(LEGACY_FILE):
+            _drop_legacy()
+        return True, ""
+    if not _exists(LEGACY_FILE):
+        return True, ""
+    if automatic:
+        if _migrated:
+            return False, ""
+        _migrated = True
+    if st == "broken":
+        log_action("master-password", detail="old master password file is damaged; still locked")
+        return False, BROKEN
+    ok, msg = _root_change(rec, "move the master password to protected storage", gui=gui)
+    if not ok:
+        log_action("master-password", detail="migration failed; old master password is still required")
+        return False, msg + " Your old master password is still required."
+    leftover = _drop_legacy()
+    log_action("master-password", detail="moved to protected storage")
+    return True, "Master password moved to protected storage." + leftover
+
+
+def set_password(new, current=None, gui=False):
     """Set (or change) the master password. Returns (ok, message)."""
-    if is_set() and not verify(current or ""):
+    st, _ = state()
+    if st == "broken":
+        return False, BROKEN
+    changing = st != "none"
+    if changing and not verify(current or ""):
         return False, "The current master password is wrong."
     why = check_strength(new)
     if why:
@@ -78,15 +274,13 @@ def set_password(new, current=None):
     kdf = _kdf()
     rec = {"version": 1, "kdf": kdf, "salt": salt.hex(), "hash": _derive(new, salt, kdf).hex(),
            "set": time.strftime("%Y-%m-%d %H:%M:%S")}
-    CONF_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = LOCK_FILE.with_name(LOCK_FILE.name + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(rec) + "\n")
-    os.replace(tmp, LOCK_FILE)
-    os.chmod(LOCK_FILE, 0o600)
-    log_action("master-password", detail="changed" if current else "set")
-    return True, "Master password saved."
+    action = "change the master password" if changing else "set the master password"
+    ok, msg = _root_change(rec, action, gui=gui)
+    if not ok:
+        return False, msg
+    leftover = _drop_legacy()
+    log_action("master-password", detail="changed" if changing else "set")
+    return True, "Master password saved." + leftover
 
 
 def paused_for():
@@ -99,17 +293,18 @@ def paused_for():
 def verify(password):
     """True if `password` is the master password. Wrong guesses are counted; after MAX_TRIES in a
     row there is a pause of PAUSE_SECS during which every try fails."""
+    status, d = state()
+    if not d or paused_for():
+        return False
     try:
-        d = json.loads(LOCK_FILE.read_text())
         salt, want = bytes.fromhex(d["salt"]), bytes.fromhex(d["hash"])
         kdf = d.get("kdf") or {"algo": "scrypt", **SCRYPT}
-    except (OSError, ValueError, KeyError, TypeError):
+        ok = hmac.compare_digest(_derive(password or "", salt, kdf), want)
+    except (ValueError, KeyError, TypeError, AttributeError):
         return False
-    if paused_for():
-        return False
-    ok = hmac.compare_digest(_derive(password or "", salt, kdf), want)
     st = read_state("lock.json", {}) or {}
     if ok:
+        _session.update(password=password, until=time.time() + 300, record=d.get("hash"))
         if st.get("fails"):
             write_state("lock.json", {"fails": 0})
         return True
@@ -125,41 +320,58 @@ def verify(password):
     return False
 
 
-def remove(current):
-    if not is_set():
+def remove(current, gui=False):
+    status, _ = state()
+    if status == "none":
         return True, "No master password is set."
+    if status == "broken":
+        return False, BROKEN
     if not verify(current or ""):
-        return False, "The master password is wrong."
-    LOCK_FILE.unlink()
+        return False, "The current master password is wrong."
+    ok, msg = _root_change(None, "turn off the master password", gui=gui)
+    if not ok:
+        return False, msg
+    leftover = _drop_legacy()
     log_action("master-password", detail="turned off")
-    return True, "Master password turned off."
+    return True, "Master password turned off." + leftover
 
 
 def reset_with_admin(gui=False):
-    """Forgotten password: prove you are an administrator of this computer (pkexec / sudo
-    password), then the master password is removed."""
-    from .firewall import run_as_root
-    rc, _txt = run_as_root("exit 0\n", gui=gui)
-    if rc != 0:
-        return False, "Not reset - the administrator password was not given."
-    try:
-        LOCK_FILE.unlink()
-    except FileNotFoundError:
-        pass
+    """Forgotten password: ask for the root password (pkexec / sudo), then remove the master password."""
+    ok, msg = _root_change(None, "reset the master password", gui=gui, reset=True)
+    if not ok:
+        return False, "Not reset. " + msg
+    leftover = _drop_legacy()
     write_state("lock.json", {"fails": 0})
-    log_action("master-password", detail="reset with the administrator password")
-    return True, "Master password removed. Set a new one in Settings (or: lock set)."
+    log_action("master-password", detail="reset with the root password")
+    return True, "Master password removed. Set a new one in Settings (or: linux-guard lock set)." + leftover
 
 
 def describe(action):
     return ACTIONS.get(action, action)
 
 
+def session_password():
+    """The master password verified recently in this process, for the Outbound Control helper."""
+    status, d = state()
+    if d and _session["password"] is not None and time.time() < _session["until"] \
+            and _session["record"] == d.get("hash"):
+        return _session["password"]
+    return None
+
+
 def require(action, ask):
-    """Gate for a protected action. `ask(prompt)` returns the typed password or None (cancelled).
-    Returns (allowed, message). Without a master password everything is allowed."""
-    if not is_set():
+    """Gate for a protected action. Returns (allowed, message). Without a master password everything
+    is allowed. A missing or damaged protected record keeps Linux Guard locked."""
+    status, _ = state()
+    if status == "none":
         return True, ""
+    if status == "broken":
+        try:
+            log_action("master-password", detail=f"protected record missing or damaged; refused {action}")
+        except OSError:
+            pass
+        return False, BROKEN
     left = paused_for()
     if left:
         return False, f"Too many wrong passwords. Try again in {left} s."

@@ -134,11 +134,39 @@ class PasswordDialog(QDialog):
         self.err = QLabel("")
         self.err.setStyleSheet(f"color: {RED()};")
         lay.addWidget(self.err)
+        self.forgot = None
+        self.was_reset = False
+        if not new and lock.is_set():
+            self.forgot = QLabel('<a href="#reset">Forgot master password?</a>')
+            self.forgot.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            self.forgot.linkActivated.connect(self._forgot)
+            lay.addWidget(self.forgot)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.p1.setFocus()
+
+    def _forgot(self, *_):
+        text = (lock.root_message("reset the master password") + ".\n\n"
+                "The master password will be removed. You do not need the old master password.\n"
+                "On Fedora and Bazzite, the root password is usually the same password you use for sudo.")
+        if QMessageBox.question(self, "Forgot master password?", text,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        ok, msg = lock.reset_with_admin(gui=True)
+        if ok:
+            self.was_reset = True
+            QMessageBox.information(self, APP_NAME, msg + "\n\nRepeat the action you wanted to do.")
+            parent = self.parent()
+            if hasattr(parent, "_update_lock_widgets"):
+                try:
+                    parent._update_lock_widgets()
+                except AttributeError:
+                    pass
+            self.reject()
+        else:
+            self.err.setText(msg)
 
     def _ok(self):
         if self.p2 is not None:
@@ -404,6 +432,11 @@ class Main(QMainWindow):
         self._build_quarantine_tab()
         self._build_log_tab()
         self._build_packages_tab()
+        from .outbound_gui import OutboundPanel
+        self.outbound_panel = OutboundPanel(self)
+        self.tabs.addTab(self.outbound_panel, "Outbound Watch")
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.currentChanged.connect(self._outbound_tab_changed)
         self._build_settings_tab()
         self.statusBar().showMessage(f"{APP_NAME} {__version__}")
 
@@ -674,6 +707,15 @@ class Main(QMainWindow):
         self.pkg_summary.setText(msg)
         self.tabs.setCurrentWidget(self.pkg_table.parentWidget())
 
+    def _outbound_tab_changed(self, index):
+        if self.tabs.widget(index) is self.outbound_panel and not self.outbound_panel.loaded:
+            self.outbound_panel.refresh()
+
+    def show_outbound(self):
+        self.tabs.setCurrentWidget(self.outbound_panel)
+        if self.outbound_panel.loaded:
+            self.outbound_panel.refresh()
+
     def _build_settings_tab(self):
         w = QWidget()
         outer = QVBoxLayout(w)
@@ -900,8 +942,20 @@ class Main(QMainWindow):
             "<b>Your files are safe:</b> scanning only reads files. Only a detected file is acted on: "
             "<b>Kill</b> (stop it if it runs), <b>Quarantine</b> (locked, scrambled store), "
             "<b>Cure</b> (cleaned copy of an email or archive), <b>Delete</b> (after the grace period you chose).<br>"
-            "<b>Honest limits:</b> no scanner catches everything. The master password cannot stop someone who is "
-            "already logged in as you, and a firewall cannot stop a DDoS attack that fills your internet line.")
+            "<b>Outbound Watch:</b> the Outbound Watch tab shows <b>All programs</b> and <b>Games</b> with their "
+            "outgoing connections. Use <b>Add game…</b> for a game that was not found, and <b>Look up IP address…</b> "
+            "to see who owns an address.<br>"
+            "Modes: <b>Granted</b> always allows, <b>Blocked</b> stops outgoing connections, and <b>Auto / watch</b> "
+            "(the default for new programs) allows connections and tells you about new destinations. "
+            "Always ask is not available yet. System updates and core services are Granted by default.<br>"
+            "To enforce blocking, press <b>Turn on Outbound Control...</b>. <b>Turn off Outbound Control</b> removes "
+            "all of its rules. If the control helper stops, connections work normally. "
+            "For pop-up questions about each connection, use OpenSnitch.<br>"
+            "<b>Master password:</b> it is kept in protected storage that only the administrator can change. "
+            "Enter your root password to set, change, turn off or reset the master password. "
+            "If you forget it, click <b>Forgot master password?</b> in the password window.<br>"
+            "<b>Honest limits:</b> no scanner catches everything. A firewall cannot stop a DDoS attack that "
+            "fills your internet line.")
         about.setWordWrap(True)
         about.setTextFormat(Qt.RichText)
         p_about.addWidget(about)
@@ -949,7 +1003,8 @@ class Main(QMainWindow):
 
     def unlock(self, action):
         """True if the action may go ahead. Asks for the master password when one is set."""
-        if not lock.is_set() or time.time() < self._unlocked_until:
+        if not lock.is_set() or (time.time() < self._unlocked_until and
+                                 (not action.startswith("outbound-control") or lock.session_password() is not None)):
             return True
 
         def ask(prompt):
@@ -974,7 +1029,8 @@ class Main(QMainWindow):
     def on_lock_set(self):
         cur = None
         if lock.is_set():
-            d = PasswordDialog(self, "Master password", "Type the current master password:")
+            d = PasswordDialog(self, "Master password", "Type the current master password.\n"
+                               "After that: Enter your root password to change the master password.")
             if d.exec() != QDialog.Accepted:
                 return
             cur = d.password()
@@ -985,27 +1041,31 @@ class Main(QMainWindow):
         d = PasswordDialog(self, "Master password",
                            "Choose a master password. It is asked before anyone switches Linux Guard's protection off, "
                            f"changes its settings or uninstalls it. At least {lock.MIN_LEN} characters.\n\n"
-                           "If you forget it, 'Forgot it...' removes it after the computer's administrator password.",
+                           "If you forget it, enter your root password to reset the master password.\n\n"
+                           + lock.root_message("change the master password" if lock.is_set() else
+                                               "set the master password") + " when you press OK.",
                            new=True)
         if d.exec() != QDialog.Accepted:
             return
-        ok, msg = lock.set_password(d.password(), cur)
+        ok, msg = lock.set_password(d.password(), cur, gui=True)
         QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
         self._update_lock_widgets()
         self.refresh_log()
 
     def on_lock_off(self):
-        d = PasswordDialog(self, "Master password", "Type the master password to turn it off:")
+        d = PasswordDialog(self, "Master password", "Type the master password to turn it off:\n"
+                           "After that: Enter your root password to turn off the master password.")
         if d.exec() != QDialog.Accepted:
             return
-        ok, msg = lock.remove(d.password())
+        ok, msg = lock.remove(d.password(), gui=True)
         QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
         self._update_lock_widgets()
         self.refresh_log()
 
     def on_lock_reset(self):
-        if QMessageBox.question(self, APP_NAME, "Forgot the master password? It can be removed with the computer's "
-                                "administrator password (a password window appears).") != QMessageBox.Yes:
+        if QMessageBox.question(self, APP_NAME, "Forgot the master password? "
+                                "Enter your root password to reset the master password (a password window appears).\n"
+                                "On Fedora and Bazzite, this is usually the same password you use for sudo.") != QMessageBox.Yes:
             return
         ok, msg = lock.reset_with_admin(gui=True)
         QMessageBox.information(self, APP_NAME, msg) if ok else QMessageBox.warning(self, APP_NAME, msg)
@@ -1618,6 +1678,8 @@ class Main(QMainWindow):
             return
         if self.tray:
             self.tray.stop()
+        if hasattr(self, "outbound_panel"):
+            self.outbound_panel.stop()
         for wk in (self.worker, self.status_worker):
             if wk and wk.isRunning():
                 if hasattr(wk, "cancelled"):
@@ -1937,6 +1999,13 @@ def main(tray_only=False):
         app.styleHints().colorSchemeChanged.connect(_scheme_changed)
     except AttributeError:
         pass
+    if lock.state()[0] == "legacy":
+        QMessageBox.information(None, APP_NAME,
+                                "Linux Guard will now move your master password to protected storage.\n\n"
+                                + lock.root_message("move the master password to protected storage") + ".")
+        ok, msg = lock.migrate(gui=True, automatic=True)
+        if not ok and msg:
+            QMessageBox.warning(None, APP_NAME, msg)
     w = Main(tray_only=tray_only)
     w._instance_server = _serve_instance(w)
     if not tray_only:

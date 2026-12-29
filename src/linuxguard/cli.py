@@ -28,6 +28,13 @@ def ask_password(prompt):
     """Read a password: hidden from a terminal, or one line from a pipe. None = cancelled / nothing given."""
     try:
         if sys.stdin.isatty():
+            low = prompt.lower()
+            if low.startswith(("master password", "current master password")):
+                print("Forgot master password? Enter your root password to reset it: linux-guard lock reset",
+                      file=sys.stderr, flush=True)
+                if low.startswith("current"):
+                    print("You will also be asked: enter your root password to change or turn off the master password.",
+                          file=sys.stderr, flush=True)
             return getpass.getpass(prompt + " ")
         ln = sys.stdin.readline()
         return ln.rstrip("\n") if ln else None
@@ -590,6 +597,7 @@ def menu():
   8) Security check-up
   9) Self-test (EICAR)
   s) Scheduled scan       m) USB / disc scanning       p) Master password       b) Report a bug
+  o) Outbound connections and games
   u) Uninstall Linux Guard
   0) Exit""")
         try:
@@ -641,6 +649,8 @@ def menu():
             a = input("set / change / off (Enter = back): ").strip().lower()
             if a in ("set", "change", "off"):
                 cmd_lock(a)
+        elif c == "o":
+            main(["outbound", "programs"])
         elif c == "u":
             purge = input("Also delete signatures, settings and the quarantine (quarantined files are deleted)? [y/N]: ").strip().lower().startswith("y")
             app = input("Also delete the Linux Guard app file itself? [y/N]: ").strip().lower().startswith("y")
@@ -825,9 +835,20 @@ def cmd_updates(action="status"):
 
 
 def cmd_lock(action="status"):
-    """Master password: set | change | off | status | reset (forgotten: needs the administrator password)."""
+    """Master password: set | change | off | status | reset | migrate."""
+    if action == "migrate":
+        ok, msg = lock.migrate()
+        say(msg or "No old master password needs to be moved.")
+        return 0 if ok else 1
     if action == "status":
         say("Master password: " + ("set" if lock.is_set() else "not set"))
+        status, _ = lock.state()
+        if status == "broken":
+            say(lock.BROKEN)
+        elif status == "legacy":
+            say("The master password is still in the old user folder. Run: linux-guard lock migrate")
+        elif status == "protected":
+            say(f"Stored in protected storage: {lock.LOCK_FILE}")
         if lock.is_set():
             say("It is asked before: " + "; ".join(lock.ACTIONS[k] for k in
                                                    ("watch-off", "timer-off", "schedule", "media", "firewall-undo",
@@ -868,7 +889,7 @@ def cmd_lock(action="status"):
             return 2
         ok, msg = lock.set_password(new, cur)
         say(msg + (" It is asked before Linux Guard's protection is switched off or its settings change. If you "
-                   "forget it: lock reset (needs the computer's administrator password)." if ok else ""))
+                   "forget it: linux-guard lock reset (Enter your root password to reset the master password)." if ok else ""))
         return 0 if ok else 1
     return 2
 
@@ -1086,8 +1107,9 @@ def main(argv=None):
     sub.add_parser("media-run")
     up = sub.add_parser("updates", help="automatic signature updates: status | on | off")
     up.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
-    lk = sub.add_parser("lock", help="master password: status | set | change | off | reset")
-    lk.add_argument("action", nargs="?", default="status", choices=["status", "set", "change", "off", "reset"])
+    lk = sub.add_parser("lock", help="master password: status | set | change | off | reset | migrate")
+    lk.add_argument("action", nargs="?", default="status",
+                    choices=["status", "set", "change", "off", "reset", "migrate"])
     gc = sub.add_parser("gui-check", help="start the window for a few seconds and report (for testing)")
     gc.add_argument("--seconds", type=float, default=3.0)
     gc.add_argument("--size", help="window size WIDTHxHEIGHT, e.g. 1024x544 (checks the layout of a small window)")
@@ -1097,12 +1119,30 @@ def main(argv=None):
     sub.add_parser("packages", help="Package Guard: screen cached AUR recipes, audit Flatpak and Snap permissions")
     sp = sub.add_parser("scan-pkg", help="Package Guard: screen a PKGBUILD or .install file (or folder) before building")
     sp.add_argument("path", help="PKGBUILD, .install file, or a folder that holds them")
+    from . import outbound_cli
+    outbound_cli.add_parser(sub)
+    sub.add_parser("outbound-run")          # background service
     sub.add_parser("version")
     a = p.parse_args(argv)
     c = a.cmd
     try:
-        if c not in ("uninstall", "install", "version"):
+        readonly_outbound = c == "outbound" and a.action in (
+            "list", "report", "status", "games", "programs", "lookup", "lists")
+        if c not in ("uninstall", "install", "version") and not readonly_outbound:
             desktop.reconcile()           # drop a duplicate menu entry / re-point services after a move
+        gui_start = c in ("gui", "tray") or (c is None and (os.environ.get("WAYLAND_DISPLAY") or
+                                                           os.environ.get("DISPLAY")))
+        background = c in ("watch-run", "media-run", "outbound-run", "scheduled-scan", "startup", "gui-check")
+        skip_lock = c in ("version", "uninstall", "install") or (
+            c == "lock" and getattr(a, "action", "") in ("reset", "migrate"))
+        if not gui_start and not background and not skip_lock:
+            st_lock, _ = lock.state()
+            if st_lock == "legacy" or (st_lock == "protected" and lock.LEGACY_FILE.exists()):
+                ok, msg = lock.migrate(gui=False, automatic=True)
+                if msg:
+                    print(msg, file=sys.stderr, flush=True)
+            elif st_lock == "broken":
+                print(lock.BROKEN, file=sys.stderr, flush=True)
         if c is None:
             if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
                 return cmd_gui()
@@ -1139,6 +1179,11 @@ def main(argv=None):
             return cmd_email(a.full, a.client, a.no_update)
         if c == "quarantine":
             return cmd_quarantine(a.action, a.id)
+        if c == "outbound":
+            return outbound_cli.run(a, say)
+        if c == "outbound-run":
+            from . import outbound
+            return outbound.run_watch(say, background=True)
         if c == "firewall":
             return cmd_firewall(a.action, True if a.steam_lan else None)
         if c == "checkup":

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0 - unreleased
+
+**EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.2.0 WATCHES WHO IS CALLING OUT!**
+
+**OUTBOUND WATCH SEES EVERY PROGRAM HEAD FOR THE INTERNET!**
+The new Outbound Watch tab shows All programs and Games, with friendly names, icons, plain-English descriptions
+and categories. It finds games from Steam, Heroic, Lutris, Faugus, Bottles, GOG, EA, RSI and other places,
+and you can add a missing game yourself. An optional background watch records new destinations and warns
+about a short list of documented telemetry destinations.
+
+**OPTIONAL OUTBOUND CONTROL KEEPS CHOSEN PROGRAMS OFFLINE!**
+Choose Granted, Blocked or Auto / watch for each program. System updates and core services are Granted by
+default. One switch removes all blocking rules, and if the helper stops, connections work normally.
+Always ask is planned for a later version; use OpenSnitch for interactive questions now.
+Look up any address with public registration data, without an account.
+
+**MASTER PASSWORD MOVES INTO THE ROOT'S SAFE!**
+The master password is now kept in protected, root-owned storage. Enter your root password to set, change,
+turn off or reset the master password. The password window has a Forgot master password? link.
+An existing master password moves automatically on first start.
+
 ## 1.1.0 - 2026-12-27
 
 **EXTRA! EXTRA! READ ALL ABOUT IT! LINUX GUARD 1.1.0 HITS THE STREETS WITH PACKAGE GUARD!**

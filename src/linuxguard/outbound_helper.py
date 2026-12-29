@@ -1,0 +1,570 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
+# Copyright (C) 2026 David Watters
+"""Linux Guard Outbound Control - small root helper, installed by 'linux-guard outbound control on'.
+
+It owns one nftables table, inet linux_guard_outbound, and nothing else. Default policy is accept.
+Every blocking set entry expires after LEASE seconds unless this helper renews it, so a crashed or
+frozen helper lets traffic flow again. The authorised user can change their own policy over a local
+socket; that user can also switch control off completely."""
+import argparse, hashlib, hmac, ipaddress, json, os, re, shutil, signal, socket, stat, struct, subprocess, sys, threading, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+try:
+    import outbound_games as games
+except ImportError:                         # running from the source package in tests
+    from linuxguard import outbound_games as games
+try:
+    import outbound_apps as apps
+except ImportError:
+    from linuxguard import outbound_apps as apps
+
+TABLE = "linux_guard_outbound"
+UNIT = "linux-guard-outbound-control.service"
+INSTALL = Path("/usr/local/libexec/linux-guard-outbound")
+STATE = Path("/var/lib/linux-guard-outbound")
+RUN = Path("/run/linux-guard-outbound")
+SOCK = RUN / "control.sock"
+UNIT_FILE = Path("/etc/systemd/system") / UNIT
+LEASE = 15
+INTERVAL = 1.0
+REFRESH = 4.0
+MAX_MSG = 8 * 1024 * 1024
+MODES = ("granted", "blocked", "watch")
+SAFE_CG = re.compile(r"^[A-Za-z0-9_@.:/+\-]+$")
+
+
+def nft_bin():
+    for p in ("/usr/sbin/nft", "/usr/bin/nft", "/sbin/nft", "/bin/nft"):
+        if os.path.exists(p):
+            return p
+    return shutil.which("nft")
+
+
+def validate_policy(p):
+    if not isinstance(p, dict) or not isinstance(p.get("programs", {}), dict):
+        raise ValueError("invalid policy")
+    progs = p.get("programs", {})
+    if len(progs) > 5000:
+        raise ValueError("too many programs")
+    clean = {}
+    for k, v in progs.items():
+        if not isinstance(k, str) or not k or len(k) > 400 or any(not ch.isprintable() for ch in k):
+            raise ValueError("invalid program id")
+        if v not in MODES:
+            raise ValueError(f"unsupported mode for {k}: {v}")
+        clean[k] = v
+    return {"default": "watch", "programs": clean}
+
+
+def validate_catalog(items):
+    if not isinstance(items, list) or len(items) > 10000:
+        raise ValueError("invalid games list")
+    out = []
+    for g in items:
+        if not isinstance(g, dict):
+            raise ValueError("invalid game")
+        e = {}
+        for k in ("id", "name", "source", "store", "kind", "prefix", "launcher", "started_by"):
+            v = g.get(k, "")
+            if not isinstance(v, str) or len(v) > 4096:
+                raise ValueError("invalid game field")
+            e[k] = v
+        if not e["id"]:
+            raise ValueError("game has no id")
+        for k in ("paths", "files"):
+            v = g.get(k, [])
+            if not isinstance(v, list) or len(v) > 500 or any(
+                    not isinstance(x, str) or not x.startswith("/") or len(x) > 4096 for x in v):
+                raise ValueError("invalid game paths")
+            e[k] = list(v)
+        e["vr"] = bool(g.get("vr", False))
+        out.append(e)
+    return out
+
+
+def _addr(text):
+    addr, port = text.split(":")
+    raw = b"".join(struct.pack("=I", int(addr[i:i + 8], 16)) for i in range(0, len(addr), 8))
+    ip = ipaddress.ip_address(socket.inet_ntop(socket.AF_INET if len(raw) == 4 else socket.AF_INET6, raw))
+    return str(ip), int(port, 16)
+
+
+def read_sockets(proc="/proc"):
+    out = []
+    for proto in ("tcp", "udp"):
+        for suffix in ("", "6"):
+            try:
+                lines = (Path(proc) / "net" / (proto + suffix)).read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+            for ln in lines[1:]:
+                f = ln.split()
+                if len(f) < 10:
+                    continue
+                try:
+                    _ip, port = _addr(f[1])
+                    out.append({"proto": proto, "port": port, "uid": int(f[7]), "inode": f[9], "state": f[3]})
+                except (ValueError, OSError, struct.error):
+                    continue
+    return out
+
+
+def process_uid(pdir):
+    """Real user id from status (the owner of /proc/<pid> changes for non-dumpable processes)."""
+    for ln in games.read_text(Path(pdir) / "status", 65536).splitlines():
+        if ln.startswith("Uid:"):
+            try:
+                return int(ln.split()[1])
+            except (IndexError, ValueError):
+                break
+    return None
+
+
+def program_mode(policy, key, name="", process=""):
+    progs = policy.get("programs", {})
+    for k in (key, name, process, ("app:" + process) if process else ""):
+        if k and k in progs:
+            return progs[k]
+    return "watch"
+
+
+class Planner:
+    """Works out what to block. Reads processes and sockets; changes nothing itself."""
+
+    def __init__(self, uid, home, proc="/proc", cache=True):
+        self.uid, self.proc = int(uid), Path(proc)
+        self.policy = {"default": "watch", "programs": {}}
+        self.catalog = games.Catalog(home, system=False, entries=[])
+        self.cache = {}
+        self.apps = apps.AppIndex(home, system=False)
+
+    def set_catalog(self, items):
+        self.catalog = games.Catalog(self.catalog.home, system=False, entries=items)
+        self.cache.clear()
+
+    def identify(self, pid):
+        pdir = self.proc / str(pid)
+        st = games.read_text(pdir / "stat", 8192)
+        # start time (field 22) + executable distinguish a reused PID and a program that ran exec()
+        try:
+            rest = st[st.rindex(")") + 2:].split()
+            started = rest[19]
+        except (ValueError, IndexError):
+            started = ""
+        try:
+            exe = os.readlink(pdir / "exe")
+        except OSError:
+            exe = ""
+        sig = (started, exe, games.read_text(pdir / "cmdline", 4096), games.read_text(pdir / "comm", 256),
+               games.cgroup_of(pdir))
+        old = self.cache.get(pid)
+        if old and old[0] == sig:
+            return old[1]
+        p = apps.read_process(self.catalog, pid, self.proc)
+        g = apps.classify_process(p, self.catalog, self.apps)
+        info = {"id": g["id"], "name": g["name"], "process": p["comm"], "cgroup": p["cgroup"]}
+        self.cache[pid] = (sig, info)
+        return info
+
+    def plan(self):
+        wanted = {k for k, v in self.policy["programs"].items() if v == "blocked"}
+        if not wanted:
+            self.cache.clear()
+            return {"cgroups": [], "tcp": [], "udp": [], "processes": []}
+        procs = {}
+        cgroups = {}
+        try:
+            pids = [int(n) for n in os.listdir(self.proc) if n.isdigit()]
+        except OSError:
+            pids = []
+        for pid in pids:
+            pdir = self.proc / str(pid)
+            cg = games.cgroup_of(pdir)
+            uid = process_uid(pdir)
+            if uid != self.uid:
+                if cg:
+                    cgroups.setdefault(cg, []).append(False)
+                continue
+            info = self.identify(pid)
+            blocked = program_mode(self.policy, info["id"], info["name"], info["process"]) == "blocked"
+            procs[pid] = (info, blocked)
+            if cg:
+                cgroups.setdefault(cg, []).append(blocked)
+        for pid in list(self.cache):
+            if pid not in procs:
+                del self.cache[pid]
+
+        blocked_pids = {pid for pid, (_i, b) in procs.items() if b}
+        # A whole control group can be blocked only when every process in it belongs to a blocked program.
+        # This also stops the first packet of a new connection. Mixed groups use individual socket ports.
+        whole = []
+        for cg, flags in sorted(cgroups.items()):
+            if not flags or not all(flags):
+                continue
+            parts = [x for x in cg.split("/") if x]
+            if len(parts) < 3 or not SAFE_CG.fullmatch(cg) or any(x in (".", "..") for x in parts):
+                continue
+            if parts[-1] in ("init.scope",) or re.fullmatch(r"session-.*\.scope", parts[-1]):
+                continue
+            whole.append(cg)
+
+        blocked_inodes, other_inodes = set(), set()
+        for pid in procs:
+            pdir = self.proc / str(pid)
+            try:
+                fds = os.listdir(pdir / "fd")
+            except OSError:
+                continue
+            target = blocked_inodes if pid in blocked_pids else other_inodes
+            for fd in fds:
+                try:
+                    t = os.readlink(pdir / "fd" / fd)
+                except OSError:
+                    continue
+                if t.startswith("socket:[") and t.endswith("]"):
+                    target.add(t[8:-1])
+
+        ports = {"tcp": set(), "udp": set()}
+        if blocked_inodes:
+            # Read this user's sockets too (a blocked process may use a separate network namespace).
+            socks = read_sockets(self.proc)
+            for s in socks:
+                if s["port"] and s["uid"] == self.uid and s["inode"] in blocked_inodes:
+                    if s["proto"] == "tcp" and s["state"] == "0A":
+                        continue
+                    ports[s["proto"]].add(s["port"])
+
+        return {"cgroups": whole, "tcp": sorted(ports["tcp"]), "udp": sorted(ports["udp"]),
+                "processes": sorted(blocked_pids)}
+
+
+def ruleset(uid, plan):
+    """One atomic nft transaction replacing our table. No other table is touched."""
+    uid = int(uid)
+    lines = [f"add table inet {TABLE}", f"delete table inet {TABLE}", f"table inet {TABLE} {{"]
+
+    def addset(name, typ, values):
+        elem = ""
+        if values:
+            elem = " elements = { " + ", ".join(f"{v} timeout {LEASE}s" for v in values) + " }"
+        lines.append(f" set {name} {{ type {typ}; flags timeout; timeout {LEASE}s;{elem} }}")
+
+    levels = {}
+    for cg in plan.get("cgroups", []):
+        parts = [x for x in cg.split("/") if x]
+        if parts and SAFE_CG.fullmatch(cg):
+            levels.setdefault(len(parts), []).append('"' + "/".join(parts) + '"')
+    for level, vals in sorted(levels.items()):
+        addset(f"cg{level}", "cgroupsv2", vals)
+    addset("tcp_ports", "inet_service", [str(int(p)) for p in plan.get("tcp", [])])
+    addset("udp_ports", "inet_service", [str(int(p)) for p in plan.get("udp", [])])
+    lines += [" chain output {", "  type filter hook output priority filter - 10; policy accept;",
+              '  oifname "lo" return']
+    for level in sorted(levels):
+        lines.append(f"  meta skuid {uid} socket cgroupv2 level {level} @cg{level} counter drop")
+    lines += [f"  meta skuid {uid} meta l4proto tcp tcp sport @tcp_ports counter drop",
+              f"  meta skuid {uid} meta l4proto udp udp sport @udp_ports counter drop",
+              " }", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def run_nft(script=None, delete=False):
+    nft = nft_bin()
+    if not nft:
+        raise RuntimeError("nft (nftables) is not installed")
+    if delete:
+        r = subprocess.run([nft, "list", "table", "inet", TABLE], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            return
+        script = f"delete table inet {TABLE}\n"
+    r = subprocess.run([nft, "-f", "-"], input=script, capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "nft failed").strip())
+
+
+def save_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def recv_msg(conn):
+    buf = bytearray()
+    while True:
+        i = buf.find(b"\n")
+        if i >= 0:
+            return json.loads(bytes(buf[:i]).decode("utf-8"))
+        chunk = conn.recv(65536)
+        if not chunk:
+            raise ValueError("connection closed")
+        buf += chunk
+        if len(buf) > MAX_MSG:
+            raise ValueError("message too large")
+
+
+def remove_installation(run=subprocess.run):
+    """Remove the rules, the boot-time service and the helper files. Returns errors."""
+    errors = []
+    try:
+        run_nft(delete=True)
+    except Exception as e:
+        errors.append(str(e))
+    try:
+        r = run(["/usr/bin/systemctl", "disable", UNIT] if os.path.exists("/usr/bin/systemctl") else
+                ["systemctl", "disable", UNIT], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0 and UNIT_FILE.exists():
+            errors.append((r.stderr or r.stdout or "could not disable the service").strip())
+    except (OSError, subprocess.SubprocessError) as e:
+        errors.append(str(e))
+    for p in (UNIT_FILE,):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as e:
+            errors.append(str(e))
+    for d in (STATE, INSTALL):
+        shutil.rmtree(d, ignore_errors=True)
+        if d.exists():
+            errors.append(f"could not remove {d}")
+    try:
+        run(["systemctl", "daemon-reload"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return errors
+
+
+LOCK_ROOT = Path("/etc/linux-guard")
+
+
+def check_master(uid, password):
+    """None if the request may change Outbound Control, otherwise an explanation.
+    Reads the same root-owned record that Linux Guard uses."""
+    folder = LOCK_ROOT / str(int(uid))
+    f = folder / "master-password.json"
+    marker = folder / "master-password.enabled"
+
+    def exists(p):
+        try:
+            p.lstat()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
+    if not exists(f):
+        if exists(marker):
+            return ("The protected master password record is missing. Outbound Control stays locked. "
+                    "Enter your root password to reset the master password with: linux-guard lock reset")
+        return None
+    try:
+        st = f.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise ValueError("unprotected file")
+        d = json.loads(f.read_text())
+        if not isinstance(password, str) or not password:
+            return "Master password needed to change Outbound Control."
+        kdf = d.get("kdf") or {"algo": "scrypt", "n": 2 ** 15, "r": 8, "p": 1}
+        salt = bytes.fromhex(d["salt"])
+        if kdf.get("algo") == "scrypt":
+            got = hashlib.scrypt(password.encode(), salt=salt, n=int(kdf["n"]), r=int(kdf["r"]),
+                                 p=int(kdf["p"]), maxmem=128 * 1024 * 1024, dklen=32)
+        else:
+            got = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, int(kdf["iterations"]), dklen=32)
+        if hmac.compare_digest(got, bytes.fromhex(d["hash"])):
+            return None
+        return "Wrong master password - nothing was changed."
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ("The protected master password record is damaged. Outbound Control stays locked. "
+                "Enter your root password to reset the master password with: linux-guard lock reset")
+
+
+class Daemon:
+    def __init__(self, uid, home):
+        self.uid = uid
+        self.planner = Planner(uid, home)
+        self.lock = threading.RLock()
+        self.stop = threading.Event()
+        self.last = None
+        self.applied = 0.0
+        self.error = ""
+        data = games.read_json(STATE / "state.json", {}) or {}
+        self.planner.policy = validate_policy(data.get("policy", {}))
+        self.planner.set_catalog(validate_catalog(data.get("catalog", [])))
+        self.plan = {}
+
+    def tick(self, force=False):
+        with self.lock:
+            plan = self.planner.plan()
+            sig = json.dumps([plan["cgroups"], plan["tcp"], plan["udp"]])
+            now = time.monotonic()
+            if force or sig != self.last or now - self.applied >= REFRESH:
+                run_nft(ruleset(self.uid, plan))
+                self.last, self.applied = sig, now
+            self.plan = plan
+
+    def authorize(self, req):
+        with self.lock:
+            now = time.monotonic()
+            guard = getattr(self, "auth", None)
+            if guard is None:
+                guard = self.auth = {"fails": 0, "until": 0.0}
+            if now < guard["until"]:
+                raise PermissionError(f"Too many wrong passwords. Try again in {int(guard['until'] - now) + 1} s.")
+            error = check_master(self.uid, req.get("master_password"))
+            if error:
+                if req.get("master_password"):
+                    guard["fails"] += 1
+                    if guard["fails"] >= 5:
+                        guard.update(fails=0, until=now + 60)
+                raise PermissionError(error)
+            guard["fails"] = 0
+
+    def handle(self, req):
+        if not isinstance(req, dict):
+            raise ValueError("invalid request")
+        op = req.get("op")
+        if op in ("apply", "disable"):
+            try:
+                self.authorize(req)
+            except PermissionError as e:
+                return {"ok": False, "error": str(e), "locked": True}
+        if op == "catalog":
+            # Background discovery may add newly found games, but cannot replace existing entries
+            # or change the policy without the master password.
+            catalog = validate_catalog(req.get("catalog"))
+            with self.lock:
+                current = {g["id"]: g for g in list(self.planner.catalog.games.values())}
+                added = [g for g in catalog if g["id"] not in current]
+                if not added:
+                    return self.status()
+                old = list(current.values())
+                try:
+                    combined = old + added
+                    combined = validate_catalog(combined)
+                    self.planner.set_catalog(combined)
+                    self.tick(force=True)
+                    save_json(STATE / "state.json", {"policy": self.planner.policy, "catalog": combined})
+                except Exception:
+                    self.planner.set_catalog(old)
+                    self.tick(force=True)
+                    raise
+                return self.status()
+        if op == "status":
+            with self.lock:
+                return self.status()
+        if op == "apply":
+            policy = validate_policy(req.get("policy"))
+            catalog = validate_catalog(req.get("catalog"))
+            with self.lock:
+                old_p = self.planner.policy
+                old_c = list(self.planner.catalog.games.values())
+                try:
+                    self.planner.policy = policy
+                    self.planner.set_catalog(catalog)
+                    self.tick(force=True)
+                    save_json(STATE / "state.json", {"policy": policy, "catalog": catalog})
+                except Exception:
+                    self.planner.policy = old_p
+                    self.planner.set_catalog(old_c)
+                    self.tick(force=True)
+                    raise
+                return self.status()
+        if op == "disable":
+            self.stop.set()
+            with self.lock:
+                errors = remove_installation()
+            return {"ok": not errors, "errors": errors, "enabled": False}
+        raise ValueError("unknown request")
+
+    def status(self):
+        return {"ok": True, "enabled": True, "uid": self.uid, "policy": self.planner.policy,
+                "blocked_processes": self.plan.get("processes", []),
+                "cgroups": len(self.plan.get("cgroups", [])),
+                "ports": len(self.plan.get("tcp", [])) + len(self.plan.get("udp", [])),
+                "lease_seconds": LEASE, "version": 1}
+
+    def serve(self, server):
+        while not self.stop.is_set():
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(3)
+                try:
+                    _pid, uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    if uid not in (self.uid, 0):
+                        raise PermissionError("this Outbound Control helper belongs to another user")
+                    result = self.handle(recv_msg(conn))
+                except Exception as e:
+                    result = {"ok": False, "error": str(e)}
+                try:
+                    conn.sendall((json.dumps(result) + "\n").encode())
+                except OSError:
+                    pass
+
+    def run(self):
+        RUN.mkdir(parents=True, exist_ok=True)
+        os.chmod(RUN, 0o755)
+        try:
+            SOCK.unlink()
+        except FileNotFoundError:
+            pass
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.tick(force=True)
+            server.bind(str(SOCK))
+            os.chmod(SOCK, 0o666)             # every request is checked with SO_PEERCRED
+            server.listen(8)
+            server.settimeout(0.5)
+            t = threading.Thread(target=self.serve, args=(server,), daemon=True)
+            t.start()
+            while not self.stop.wait(INTERVAL):
+                self.tick()
+        finally:
+            server.close()
+            try:
+                # If disable happened, the table is already gone. Never recreate rules while stopping.
+                with self.lock:
+                    run_nft(delete=True)
+            except Exception as e:
+                print(f"could not remove rules: {e}", file=sys.stderr, flush=True)
+            try:
+                SOCK.unlink()
+            except OSError:
+                pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--uid", type=int, required=True)
+    ap.add_argument("--home", required=True)
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        print("This helper must run as root.", file=sys.stderr)
+        return 1
+    d = Daemon(a.uid, a.home)
+    signal.signal(signal.SIGTERM, lambda *_: d.stop.set())
+    signal.signal(signal.SIGINT, lambda *_: d.stop.set())
+    try:
+        d.run()
+        return 0
+    except Exception as e:
+        print(f"Outbound Control stopped; traffic is allowed: {e}", file=sys.stderr, flush=True)
+        try:
+            run_nft(delete=True)
+        except Exception:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

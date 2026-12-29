@@ -102,6 +102,7 @@ class TrayIcon(QObject):
         self.a_quick = self.menu.addAction("Quick scan")
         self.a_update = self.menu.addAction("Update signatures")
         self.a_watch = self.menu.addAction("Downloads watch: ...")
+        self.a_outbound = self.menu.addAction("Outbound Watch")
         self.a_new = self.menu.addAction("Update available")
         self.a_new.setVisible(False)
         self.menu.addSeparator()
@@ -114,7 +115,8 @@ class TrayIcon(QObject):
         self.a_quick.triggered.connect(lambda: self._with_window(
             lambda: self.main.start_scan(checkup.quick_targets(), "Quick scan")))
         self.a_update.triggered.connect(lambda: self._with_window(self.main.on_update))
-        self.a_watch.triggered.connect(self.main.on_watch)          # asks for the master password when needed
+        self.a_watch.triggered.connect(self.main.on_watch)
+        self.a_outbound.triggered.connect(lambda: self._with_window(self.main.show_outbound))          # asks for the master password when needed
         self.a_new.triggered.connect(lambda: self._with_window(self.main.on_update_now))
         self.a_quit.triggered.connect(self.main.quit_app)
         self.tray.setContextMenu(self.menu)

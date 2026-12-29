@@ -423,7 +423,7 @@ def terminal_command(action):
     return f"{exe} firewall {action}"
 
 
-def run_as_root(script, gui=False):
+def run_as_root(script, gui=False, prompt=None):
     """Run a generated script as root via pkexec (one password window for all steps) or sudo (terminal).
     Returns (code, output); code 125 means no password window can be shown (no polkit agent)."""
     rd = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
@@ -438,7 +438,8 @@ def run_as_root(script, gui=False):
                 use_sudo = True
             else:
                 return 127, "Neither pkexec nor sudo is available to ask for your password."
-        cmd = ["sudo", "/bin/bash", path] if use_sudo else ["pkexec", "/bin/bash", path]
+        sudo = ["sudo", "-p", prompt + ": "] if prompt else ["sudo"]
+        cmd = sudo + ["/bin/bash", path] if use_sudo else ["pkexec", "/bin/bash", path]
         if use_sudo:
             r = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         else:

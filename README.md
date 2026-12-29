@@ -49,8 +49,9 @@ It only reads files while scanning. Clean files are never changed, moved or re-s
   malware is not in the signatures yet.
 - There is no on-access blocking. Files are checked when they land in Downloads, when a USB
   drive or disc is opened, on a schedule, or when you scan them.
-- The master password works inside Linux Guard. Someone who is logged in as you can still
-  delete its settings in a terminal, and it is no protection against root.
+- The master password is stored in a root-owned file, so deleting Linux Guard's settings in your
+  home folder does not remove it. Other Linux Guard settings and logs in your home folder can still
+  be changed by someone logged in as you, and the master password is no protection against root.
 - A USB drive is scanned once it is mounted (opened in Dolphin or the device notifier). Until
   then its files cannot be read by anything, Linux Guard included.
 - It cannot stop a DDoS. A flood of traffic fills your internet line before it reaches your
@@ -167,11 +168,43 @@ settings and quarantine are kept. The master password is asked first.
 nothing waits. Turn it off with `linux-guard settings update-check off` (or in Settings, or with
 `LG_NO_UPDATE_CHECK=1`). A copy managed by Gear Lever is updated there instead.
 
+## Outbound Watch and Outbound Control
+
+Open the **Outbound Watch** tab or run `linux-guard outbound list` to see which programs connect to other
+computers. **All programs** explains and groups every program by category; **Games** shows games, launchers
+and VR programs. Viewing and watching need no administrator rights.
+
+- Each program and game can be **Granted**, **Blocked** or **Auto / watch** (the default for new programs).
+  System updates and core services are Granted by default.
+- **Always ask** is planned for a later version. For interactive questions, use OpenSnitch.
+- Blocking is optional: `linux-guard outbound control on`. Turn it off and remove all its rules with
+  `linux-guard outbound control off`. If the helper stops, connections work normally.
+- `linux-guard outbound on` starts background notifications for new destinations.
+
+Read the [Outbound Watch guide](docs/OUTBOUND-WATCH.md) and the
+[Bazzite test plan](docs/OUTBOUND-WATCH-BAZZITE-TEST.md).
+
+## Master password
+
+An optional master password protects changes to Linux Guard's protection and settings. Linux Guard stores only
+a salted hash, in the root-owned file `/etc/linux-guard/<your user id>/master-password.json`.
+This works on Fedora Kinoite and Bazzite because `/etc` is writable.
+
+Setting, changing, turning off or resetting it requires the computer's root password. Changing it or turning it
+off also requires the current master password. If you forgot it, click **Forgot master password?** in the
+password window or run `linux-guard lock reset`, then enter your root password.
+On Fedora and Bazzite, the root password is usually the same password you use for sudo.
+
+After five wrong master passwords, Linux Guard pauses password attempts for 60 seconds.
+An existing master password from an earlier version is moved to protected storage automatically on first start;
+enter your root password when asked. If you cancel, the old master password still applies and Linux Guard tries
+again next time.
+
 ## Tray icon
 
 Linux Guard puts the penguin knight in the system tray when the desktop has one: a coloured dot
 shows protected (green), update available (blue), signatures out of date (orange) or a threat in
-quarantine (red). Click to open or raise the window; right-click for Open Linux Guard, Quick scan,
+quarantine (red). Click to open or raise the window; right-click for Open Linux Guard, Outbound Watch, Quick scan,
 Update signatures, Downloads watch on/off, Update available and Quit tray. Closing the window
 minimises it to the tray (`settings tray-minimize off` to turn that off), and `install` adds an
 autostart entry (`linux-guard tray`) that `uninstall` removes (`settings tray-autostart off`).
@@ -201,7 +234,9 @@ Check the version with `Linux-Guard-x86_64.AppImage status` or `... version`.
 Run Uninstall inside the app first, before deleting the AppImage (in the window: "Uninstall...";
 in a terminal: `Linux-Guard-x86_64.AppImage uninstall`). It:
 
-- stops and removes the Downloads watch and the update timer,
+- stops and removes the Downloads watch, the Outbound Watch background service and the update timer,
+- turns off Outbound Control and removes its helper and firewall rules (the protected master password
+  is kept; turn it off before uninstalling if you do not want to keep it),
 - removes the menu entry and desktop icon,
 - removes the `linux-guard` command from `~/.local/bin`,
 - puts the firewall back: firewalld gets its previous default zone and the "linux-guard" zone is
@@ -269,6 +304,9 @@ watch on|off|status
 email [--full] [--client X] [--no-update]
 quarantine list|restore ID|delete ID|purge|delete-all|clear-false
 firewall harden [--steam-lan]|status|undo|check
+outbound [list|watch|report|games|programs|lookup]   see Outbound Watch
+outbound on|off|status         background watch for new outgoing connections
+outbound control on|off|status optional blocking of outgoing connections
 checkup [--no-update]
 startup, test, status, log, gui, menu, version
 settings [key value]           e.g. settings update-interval 120, settings scan-update off,
@@ -278,7 +316,7 @@ media on|off|status|scan, media usb on|off, media disc on|off, media type quick|
 updates on|off|status          the 6-hourly signature update timer
 self-update [--check]          download, verify and install the newest release
 tray                           run only the tray icon (what the autostart entry starts)
-lock set|change|off|status|reset   master password (reset needs the administrator password)
+lock set|change|off|status|reset   master password (changes and reset: enter your root password)
 report-bug [--no-browser]      open the bug report form and print the details to paste
 install, install-desktop, uninstall [--purge] [--remove-app] [--keep-firewall] [--yes]
 ```
@@ -405,6 +443,9 @@ the GPL components is attached to every release.
   installs from a local folder that holds `Linux-Guard-x86_64.AppImage` and `SHA256SUMS`.
 - `tests/run-tests.sh` runs the tests against the real ClamAV engine. The only "malware" used
   is the EICAR test string, and it is built when the tests run, never stored in the repository.
+- New feature tests: `work/python/bin/python3 tests/test_outbound.py` and
+  `work/python/bin/python3 tests/test_lock.py`.
+- `./test-outbound-run.sh` tries Outbound Watch beside an installed version.
 - `./dev-run.sh <command>` runs from source with a throw-away HOME.
 - `tools/distro-smoke.sh [AppImage] [distro ...]` starts the AppImage on Ubuntu 22.04 and 24.04,
   Debian 12, Fedora, Arch, openSUSE Tumbleweed, Linux Mint 22 and Alpine (podman, docker, or

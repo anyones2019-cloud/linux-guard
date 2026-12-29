@@ -412,6 +412,12 @@ def install(out=print):
     out("Automatic signature updates every 6 hours: " + ("ON" if ok else "could not be turned on: " + msg))
     if was_watching:
         watch.systemctl("restart", watch.WATCH_UNIT)
+    watch_outbound = watch.UNIT_DIR / watch.OUTBOUND_UNIT
+    if watch_outbound.exists() and watch.unit_state(watch.OUTBOUND_UNIT)[1] == "enabled":
+        from . import outbound
+        watch_outbound.write_text(outbound.unit_text(dst))
+        watch.systemctl("daemon-reload")
+        watch.systemctl("restart", watch.OUTBOUND_UNIT)
     cfg = load_config()
     if watch.media_wanted(cfg):
         ok, msg = watch.media_on()
@@ -473,6 +479,8 @@ def reconcile():
             write_state("tray_autostart.json", {"done": True})      # once, after an update to 1.0.7
             if load_config().get("tray_autostart", True):
                 tray_autostart_on(cur)
+        from . import outbound
+        outbound.repoint(cur)
         old = watch.unit_exe()
         if old and not os.path.exists(old) and str(old) != str(cur) and (
                 gl or watch.is_gearlever_managed(cur) or str(cur) == str(watch.INSTALL_PATH)):
@@ -519,6 +527,16 @@ def uninstall(out=print, purge=False, remove_app=False, restore_firewall=True, g
     todo = []
     for u in (watch.WATCH_UNIT, watch.UPD_TIMER, watch.SCAN_TIMER, watch.MEDIA_UNIT):
         watch.systemctl("disable", "--now", u)
+    if (watch.UNIT_DIR / watch.OUTBOUND_UNIT).exists():
+        watch.systemctl("disable", "--now", watch.OUTBOUND_UNIT)
+    from . import outbound_control
+    if outbound_control.installed():
+        ok, msg = outbound_control.disable(gui=gui)
+        if not ok:
+            todo.append("Remove Outbound Control (" + msg + "):\n    " +
+                        "\n    ".join(outbound_control.manual_disable_commands()))
+        else:
+            out("Outbound Control: turned off and removed.")
     for u in watch.ALL_UNITS:
         p = watch.UNIT_DIR / u
         if p.exists():

@@ -24,8 +24,9 @@ SCAN_TIMER = "linux-guard-scan.timer"
 SCAN_FULL_SERVICE = "linux-guard-scan-full.service"
 SCAN_FULL_TIMER = "linux-guard-scan-full.timer"
 MEDIA_UNIT = "linux-guard-media.service"
+OUTBOUND_UNIT = "linux-guard-outbound.service"
 ALL_UNITS = (WATCH_UNIT, UPD_SERVICE, UPD_TIMER, SCAN_SERVICE, SCAN_TIMER, SCAN_FULL_SERVICE, SCAN_FULL_TIMER,
-             MEDIA_UNIT)
+             MEDIA_UNIT, OUTBOUND_UNIT)
 INSTALL_PATH = HOME / "Applications" / "Linux-Guard-x86_64.AppImage"
 
 

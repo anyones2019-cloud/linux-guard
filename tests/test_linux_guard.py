@@ -19,6 +19,20 @@ os.environ["LG_NO_TRAY"] = "1"
 
 from linuxguard import common, engine, quarantine, emailscan, firewall, watch, killer, cli, media, checkup  # noqa: E402
 
+sys.path.insert(0, os.path.join(W, "tests"))
+import lock_support  # noqa: E402
+_real_run_as_root = firewall.run_as_root
+lock_support.install(TMP_HOME)
+
+
+def _test_run_as_root(script, gui=False, **kw):
+    if "master-password" in script or "/etc-linux-guard/" in script:
+        return lock_support.fake_root(script, gui=gui, **kw)
+    return _real_run_as_root(script, gui=gui, **kw)
+
+
+firewall.run_as_root = _test_run_as_root
+
 def _cleanup_home():
     for r, dirs, files in os.walk(TMP_HOME):
         for n in dirs + files:
@@ -388,7 +402,7 @@ class T60Gui(unittest.TestCase):
             app.processEvents()
             time.sleep(0.05)
         app.processEvents()
-        self.assertEqual(w.tabs.count(), 5)   # + Package Guard tab (1.1.0)
+        self.assertEqual(w.tabs.count(), 6)   # + Package Guard tab (1.1.0) + Outbound Watch (1.2.0)
         self.assertTrue(w.b_fw.text())
         deadline = time.time() + 30
         while w.status_worker and w.status_worker.isRunning() and time.time() < deadline:
@@ -1314,7 +1328,7 @@ class _UnitMock:
         for u in watch.ALL_UNITS:
             (watch.UNIT_DIR / u).unlink(missing_ok=True)
         from linuxguard import lock
-        lock.LOCK_FILE.unlink(missing_ok=True)
+        lock_support.clear()
 
 
 def quiet(fn, *a, stdin=None):
@@ -1611,7 +1625,7 @@ class T95MasterPassword(_UnitMock, unittest.TestCase):
         super().setUp()
         from linuxguard import lock
         self.lock = lock
-        lock.LOCK_FILE.unlink(missing_ok=True)
+        lock_support.clear()
 
     def test_set_verify_change_remove(self):
         L = self.lock
@@ -1622,7 +1636,7 @@ class T95MasterPassword(_UnitMock, unittest.TestCase):
         self.assertTrue(ok)
         raw = L.LOCK_FILE.read_text()
         self.assertNotIn("correct horse", raw)
-        self.assertEqual(oct(L.LOCK_FILE.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(L.LOCK_FILE.stat().st_mode & 0o777), "0o644")
         self.assertTrue(L.verify("correct horse"))
         self.assertFalse(L.verify("Correct horse"))
         self.assertFalse(L.set_password("new pass 1", current="wrong")[0])
@@ -1685,10 +1699,10 @@ class T95MasterPassword(_UnitMock, unittest.TestCase):
         self.lock.set_password("secret99")
         old = fwm.run_as_root
         try:
-            fwm.run_as_root = lambda script, gui=False: (126, "")
+            fwm.run_as_root = lambda script, gui=False, **kw: (126, "")
             self.assertFalse(self.lock.reset_with_admin()[0])
             self.assertTrue(self.lock.is_set())
-            fwm.run_as_root = lambda script, gui=False: (0, "")
+            fwm.run_as_root = lock_support.fake_root
             self.assertTrue(self.lock.reset_with_admin()[0])
             self.assertFalse(self.lock.is_set())
         finally:
