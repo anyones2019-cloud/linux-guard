@@ -492,6 +492,8 @@ def perform(action, e, unlock=None, confirm=None):
     if key == "app:(unknown program)" or name == "(unknown program)":
         return False, "Linux Guard could not identify this program, so nothing was changed."
     try:
+        if mode in ("blocked", "watch") and control.protected(key, name):
+            return False, control.PROTECTED_MESSAGE
         if mode == "blocked":
             st = control.status()
             if not st.get("enabled"):
@@ -649,10 +651,11 @@ def main(argv):
 
     def confirm(warn):
         b = QMessageBox()
-        b.setWindowTitle("Block this system program?")
+        chat = "including your chat with Ada" in warn
+        b.setWindowTitle("Block this program?" if chat else "Block this system program?")
         b.setIcon(QMessageBox.Warning)
         b.setTextFormat(Qt.PlainText)
-        b.setText(warn + "\n\nBlock it anyway?")
+        b.setText(warn if chat else warn + chr(10) + chr(10) + "Block it anyway?")
         b.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
         b.setDefaultButton(QMessageBox.No)
         return b.exec() == QMessageBox.Yes

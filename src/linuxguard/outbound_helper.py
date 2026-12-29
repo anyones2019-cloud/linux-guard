@@ -6,7 +6,7 @@ It owns one nftables table, inet linux_guard_outbound, and nothing else. Default
 Every blocking set entry expires after LEASE seconds unless this helper renews it, so a crashed or
 frozen helper lets traffic flow again. The authorised user can change their own policy over a local
 socket; that user can also switch control off completely."""
-import argparse, hashlib, hmac, ipaddress, json, os, re, shutil, signal, socket, stat, struct, subprocess, sys, threading, time
+import argparse, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal, socket, stat, struct, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -64,6 +64,9 @@ def main():
     if force_lib:
         op = op[4:]
     nft = None if force_lib else binary()
+    capture = op == "capture"
+    if capture:
+        op = "list"
     if op == "list":
         n = bindings()
         if n is None and not nft:
@@ -109,6 +112,9 @@ def main():
         return 0
     if op == "delete":
         rc, out, err = run("delete table inet " + TABLE + "\n")
+    elif op == "list" and capture:
+        rc, data, err = n.json_cmd({"nftables": [{"list": {"table": {"family": "inet", "name": TABLE}}}]})
+        out = json.dumps(data)
     elif op == "list":
         rc, out, err = run("list table inet " + TABLE + "\n")
     else:
@@ -169,6 +175,8 @@ def validate_policy(p):
             raise ValueError("invalid program id")
         if v not in MODES:
             raise ValueError(f"unsupported mode for {k}: {v}")
+        if v == "blocked" and apps.own_program(k):
+            v = "granted"                # Linux Guard and its update tools are always allowed
         clean[k] = v
     return {"default": "watch", "programs": clean}
 
@@ -238,6 +246,8 @@ def process_uid(pdir):
 
 
 def program_mode(policy, key, name="", process=""):
+    if apps.own_program(key):
+        return "granted"
     progs = policy.get("programs", {})
     for k in (key, name, process, ("app:" + process) if process else ""):
         if k and k in progs:
@@ -279,7 +289,13 @@ class Planner:
             return old[1]
         p = apps.read_process(self.catalog, pid, self.proc)
         g = apps.classify_process(p, self.catalog, self.apps)
-        info = {"id": g["id"], "name": g["name"], "process": p["comm"], "cgroup": p["cgroup"]}
+        parent = 0
+        try:
+            parent = int(st[st.rindex(")") + 2:].split()[1])
+        except (ValueError, IndexError):
+            pass
+        info = {"id": g["id"], "name": g["name"], "process": p["comm"], "cgroup": p["cgroup"],
+                "own": apps.own_process(p), "parent": parent, "exe": games.base(exe)}
         self.cache[pid] = (sig, info)
         return info
 
@@ -305,8 +321,29 @@ class Planner:
             info = self.identify(pid)
             blocked = program_mode(self.policy, info["id"], info["name"], info["process"]) == "blocked"
             procs[pid] = (info, blocked)
-            if cg:
-                cgroups.setdefault(cg, []).append(blocked)
+
+        # Update tools launched by Linux Guard inherit its protection. Browsers and other apps
+        # that the user opens from Linux Guard do not.
+        tools = {"freshclam", "clamscan", "clamd", "curl", "wget", "gpg", "gpgv", "sha256sum"}
+        for pid, (info, blocked) in list(procs.items()):
+            own = bool(info.get("own") or apps.own_program(info["id"]))
+            if not own and (info.get("process") in tools or info.get("exe") in tools):
+                parent, visited = info.get("parent"), set()
+                while parent in procs and parent not in visited:
+                    visited.add(parent)
+                    pi = procs[parent][0]
+                    if pi.get("own"):
+                        own = True
+                        break
+                    if pi.get("process") not in tools and pi.get("exe") not in tools:
+                        break
+                    parent = pi.get("parent")
+            if own:
+                info = dict(info, own=True)
+                blocked = False
+                procs[pid] = (info, False)
+            if info["cgroup"]:
+                cgroups.setdefault(info["cgroup"], []).append(blocked)
         for pid in list(self.cache):
             if pid not in procs:
                 del self.cache[pid]
@@ -323,9 +360,13 @@ class Planner:
                 continue
             if parts[-1] in ("init.scope",) or re.fullmatch(r"session-.*\.scope", parts[-1]):
                 continue
+            protected = [i["cgroup"] for i, _b in procs.values() if i.get("own") and i.get("cgroup")]
+            if any(p == cg or p.startswith(cg + "/") for p in protected):
+                continue
             whole.append(cg)
 
         blocked_inodes, other_inodes = set(), set()
+        own_inodes, inode_owner = set(), {}
         for pid in procs:
             pdir = self.proc / str(pid)
             try:
@@ -340,19 +381,50 @@ class Planner:
                     continue
                 if t.startswith("socket:[") and t.endswith("]"):
                     target.add(t[8:-1])
+                    if pid in blocked_pids:
+                        inode_owner[t[8:-1]] = pid
+                    if procs[pid][0].get("own"):
+                        own_inodes.add(t[8:-1])
 
         ports = {"tcp": set(), "udp": set()}
+        groups = {}
+
+        def group_for(info):
+            return groups.setdefault(info["id"], {"id": info["id"], "name": info["name"],
+                                                  "cgroups": [], "tcp": set(), "udp": set()})
+
+        for pid in sorted(blocked_pids):
+            group_for(procs[pid][0])
+        for cg in whole:
+            for pid in sorted(blocked_pids):
+                if procs[pid][0]["cgroup"] == cg:
+                    group_for(procs[pid][0])["cgroups"].append(cg)
+
         if blocked_inodes:
             # Read this user's sockets too (a blocked process may use a separate network namespace).
             socks = read_sockets(self.proc)
+            own_ports = {(s["proto"], s["port"]) for s in socks if s["inode"] in own_inodes}
             for s in socks:
                 if s["port"] and s["uid"] == self.uid and s["inode"] in blocked_inodes:
                     if s["proto"] == "tcp" and s["state"] == "0A":
                         continue
+                    if (s["proto"], s["port"]) in own_ports:
+                        continue
                     ports[s["proto"]].add(s["port"])
+                    owner = inode_owner.get(s["inode"])
+                    if owner in procs:
+                        group_for(procs[owner][0])[s["proto"]].add(s["port"])
 
         return {"cgroups": whole, "tcp": sorted(ports["tcp"]), "udp": sorted(ports["udp"]),
-                "processes": sorted(blocked_pids)}
+                "processes": sorted(blocked_pids),
+                "groups": [dict(g, cgroups=list(dict.fromkeys(g["cgroups"])), tcp=sorted(g["tcp"]), udp=sorted(g["udp"]))
+                           for _, g in sorted(groups.items())]}
+
+
+def _reject_lines():
+    return ["  meta l4proto tcp counter reject with tcp reset",
+            "  meta nfproto ipv4 counter reject with icmp type admin-prohibited",
+            "  meta nfproto ipv6 counter reject with icmpv6 type admin-prohibited"]
 
 
 def ruleset(uid, plan):
@@ -366,23 +438,60 @@ def ruleset(uid, plan):
             elem = " elements = { " + ", ".join(f"{v} timeout {LEASE}s" for v in values) + " }"
         lines.append(f" set {name} {{ type {typ}; flags timeout; timeout {LEASE}s;{elem} }}")
 
-    levels = {}
-    for cg in plan.get("cgroups", []):
-        parts = [x for x in cg.split("/") if x]
-        if parts and SAFE_CG.fullmatch(cg):
-            levels.setdefault(len(parts), []).append('"' + "/".join(parts) + '"')
-    for level, vals in sorted(levels.items()):
-        addset(f"cg{level}", "cgroupsv2", vals)
-    addset("tcp_ports", "inet_service", [str(int(p)) for p in plan.get("tcp", [])])
-    addset("udp_ports", "inet_service", [str(int(p)) for p in plan.get("udp", [])])
-    lines += [" chain output {", "  type filter hook output priority filter - 10; policy accept;",
+    def matches(data, prefix):
+        out = []
+        levels = {}
+        for cg in data.get("cgroups", []):
+            parts = [x for x in cg.split("/") if x]
+            if parts and SAFE_CG.fullmatch(cg):
+                levels.setdefault(len(parts), []).append('"' + "/".join(parts) + '"')
+        for level, vals in sorted(levels.items()):
+            name = f"{prefix}cg{level}"
+            addset(name, "cgroupsv2", vals)
+            out.append(f"meta skuid {uid} socket cgroupv2 level {level} @{name}")
+        for proto in ("tcp", "udp"):
+            name = f"{prefix}{proto}_ports"
+            addset(name, "inet_service", [str(int(p)) for p in data.get(proto, [])])
+            out.append(f"meta skuid {uid} meta l4proto {proto} {proto} sport @{name}")
+        return out
+
+    output = [" chain output {", "  type filter hook output priority filter - 10; policy accept;",
               '  oifname "lo" return']
-    for level in sorted(levels):
-        lines.append(f"  meta skuid {uid} socket cgroupv2 level {level} @cg{level} counter drop")
-    lines += [f"  meta skuid {uid} meta l4proto tcp tcp sport @tcp_ports counter drop",
-              f"  meta skuid {uid} meta l4proto udp udp sport @udp_ports counter drop",
-              " }", "}"]
+    groups = plan.get("groups") or []
+    if groups:
+        # Record rejected destinations per program so the watcher can explain even very short attempts.
+        for i, g in enumerate(groups):
+            ms = matches({k: g.get(k, []) for k in ("cgroups", "tcp", "udp")}, f"a{i}_")
+            for family, typ in ((4, "ipv4_addr"), (6, "ipv6_addr")):
+                lines.append(f" set seen{i}_{family} {{ type {typ}; flags dynamic,timeout; timeout 30s; size 512; }}")
+            lines += [f" chain reject{i} {{",
+                      f"  meta nfproto ipv4 add @seen{i}_4 {{ ip daddr timeout 30s }}",
+                      f"  meta nfproto ipv6 add @seen{i}_6 {{ ip6 daddr timeout 30s }}"]
+            lines += _reject_lines() + [" }"]
+            output += [f"  {m} jump reject{i}" for m in ms]
+    else:
+        lines += [" chain reject_other {"] + _reject_lines() + [" }"]
+        for m in matches(plan, ""):
+            output.append(f"  {m} jump reject_other")
+    if groups:
+        # Still reject if a recording set is full.
+        lines += [" chain reject_other {"] + _reject_lines() + [" }"]
+        for m in matches(plan, ""):
+            output.append(f"  {m} jump reject_other")
+    lines += output + [" }", "}"]
     return "\n".join(lines) + "\n"
+
+
+def _listing(op):
+    nft = nft_bin()
+    if not nft:
+        r = run_nft_lib("lib-" + op)
+    else:
+        cmd = [nft, "-j", "list", "table", "inet", TABLE] if op == "capture" else [nft, "list", "table", "inet", TABLE]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout or "could not read firewall rules").strip())
+    return r.stdout
 
 
 def run_nft(script=None, delete=False):
@@ -496,7 +605,8 @@ def check_master(uid, password):
             got = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, int(kdf["iterations"]), dklen=32)
         if hmac.compare_digest(got, bytes.fromhex(d["hash"])):
             return None
-        return "Wrong master password - nothing was changed."
+        return ("Wrong master password - nothing was changed." + chr(10) +
+                "(Forgot it? Run: linux-guard lock reset — this asks for your root password)")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ("The protected master password record is damaged. Outbound Control stays locked. "
                 "Enter your root password to reset the master password with: linux-guard lock reset")
@@ -515,15 +625,60 @@ class Daemon:
         self.planner.policy = validate_policy(data.get("policy", {}))
         self.planner.set_catalog(validate_catalog(data.get("catalog", [])))
         self.plan = {}
+        self.boot = secrets.token_hex(8)
+        self.blocked_events = []
+        self.event_seq = 0
+        self.captured = set()
+        self.last_capture = 0.0
+
+    def capture(self):
+        """Collect destinations recorded by the kernel, before replacing or discarding the table."""
+        groups = self.plan.get("groups") or []
+        if not groups:
+            return
+        self.last_capture = time.monotonic()
+        try:
+            data = json.loads(_listing("capture"))
+            current = set()
+            for item in data.get("nftables", []):
+                st = item.get("set") if isinstance(item, dict) else None
+                if not isinstance(st, dict):
+                    continue
+                m = re.fullmatch(r"seen([0-9]+)_[46]", str(st.get("name", "")))
+                if not m or int(m.group(1)) >= len(groups):
+                    continue
+                i = int(m.group(1))
+                g = groups[i]
+                for elem in st.get("elem") or []:
+                    value = elem.get("elem", {}).get("val") if isinstance(elem, dict) else elem
+                    try:
+                        ip = str(ipaddress.ip_address(value))
+                    except (ValueError, TypeError):
+                        continue
+                    key = (i, ip)
+                    current.add(key)
+                    if key not in self.captured:
+                        self.event_seq += 1
+                        self.blocked_events.append({"seq": self.event_seq, "time": time.time(),
+                                                    "app_id": g["id"], "program": g["name"], "remote_ip": ip})
+            self.captured = current
+            self.blocked_events = self.blocked_events[-300:]
+        except (OSError, ValueError, RuntimeError, AttributeError, TypeError, subprocess.SubprocessError):
+            # Recording is optional; a failure here must not stop the firewall from refreshing.
+            pass
 
     def tick(self, force=False):
         with self.lock:
             plan = self.planner.plan()
-            sig = json.dumps([plan["cgroups"], plan["tcp"], plan["udp"]])
+            sig = json.dumps([plan["cgroups"], plan["tcp"], plan["udp"], plan.get("groups", [])], sort_keys=True)
             now = time.monotonic()
-            if force or sig != self.last or now - self.applied >= REFRESH:
+            replace = force or sig != self.last or now - self.applied >= REFRESH
+            if replace or now - self.last_capture >= 2:
+                self.capture()
+            if replace:
                 run_nft(ruleset(self.uid, plan))
                 self.last, self.applied = sig, now
+                self.captured = set()
             self.plan = plan
 
     def authorize(self, req):
@@ -576,6 +731,9 @@ class Daemon:
         if op == "status":
             with self.lock:
                 return self.status()
+        if op == "blocked-events":
+            with self.lock:
+                return {"ok": True, "boot": self.boot, "events": list(self.blocked_events)}
         if op == "apply":
             policy = validate_policy(req.get("policy"))
             catalog = validate_catalog(req.get("catalog"))

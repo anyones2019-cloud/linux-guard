@@ -23,7 +23,7 @@ def add_parser(sub):
     p.add_argument("--category", help="filter by category, for example games, browsers, containers")
     p.add_argument("--search", help="show only programs whose name or description contains this text")
     p.add_argument("--name", help="add-game: friendly name for the game")
-    p.add_argument("--yes", action="store_true", help="confirm blocking a system update or core service")
+    p.add_argument("--yes", action="store_true", help="confirm blocking a web browser, assistant app, system update or core service")
     return p
 
 
@@ -350,10 +350,26 @@ def run(a, say=print):
         if mode == "ask":
             raise RuntimeError(control.ASK_MESSAGE)
         key, name = control.resolve_program(program)
-        if not cli.unlock("outbound-control-set"):
+        if control.protected(key, name) and mode in ("blocked", "watch"):
+            say(control.PROTECTED_MESSAGE)
             return 1
         warn = control.warning(key, name)
         confirmed = a.yes
+        chat = mode == "blocked" and warn == control.chat_warning(key, name) and bool(warn)
+        if chat and not confirmed:
+            if not sys.stdin.isatty():
+                say(warn)
+                say("Nothing was changed. To block it anyway, add --yes.")
+                return 1
+            try:
+                confirmed = input(warn + " [y/N]: ").strip().lower() in ("y", "yes")
+            except (EOFError, KeyboardInterrupt):
+                confirmed = False
+            if not confirmed:
+                say("Nothing was changed.")
+                return 1
+        if not cli.unlock("outbound-control-set"):
+            return 1
         if mode == "blocked" and warn and not confirmed and sys.stdin.isatty():
             say(warn)
             confirmed = input("Block it anyway? [y/N]: ").strip().lower() in ("y", "yes")

@@ -1393,6 +1393,8 @@ def run_watch(out=print, interval=5.0, count=0, include_local=False, dns=True, b
     from . import outbound_explain as ex
     rec.background_lookups = bool(dns)
     rec.defer_lookups = bool(dns)
+    from . import outbound_blocked
+    blocked_notifier = outbound_blocked.Notifier()
     n, told = 0, []
     if not background:
         out(f"Watching outgoing connections every {interval:g} seconds. New destinations are saved in "
@@ -1402,6 +1404,19 @@ def run_watch(out=print, interval=5.0, count=0, include_local=False, dns=True, b
             conns, warnings = snapshot(include_local=include_local, dns=dns)
             for e in rec.record(conns):
                 out(event_lines(e))
+            try:
+                blocked_items = blocked_notifier.poll(dns=dns)
+            except Exception as err:
+                import sys
+                print(f"Linux Guard could not show a blocked-connection notification: {clean(str(err))}",
+                      file=sys.stderr)
+                blocked_items = []
+            for items in blocked_items:
+                first = items[0]
+                names = ", ".join(clean(str(e.get("organisation_label") or e.get("remote_ip") or ""))
+                                  for e in items[:5])
+                if not background:
+                    out(f"{clean(first['time'])}  BLOCKED  {clean(first['program'])} -> {names}")
             if warnings != told:
                 for w in warnings:
                     out(w)

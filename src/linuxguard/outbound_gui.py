@@ -686,11 +686,20 @@ class OutboundPanel(QWidget):
         if mode == "ask":
             QMessageBox.information(self, "Outbound Control", control.ASK_MESSAGE)
             return
+        if mode in ("blocked", "watch") and control.protected(r["id"], r.get("name", "")):
+            QMessageBox.information(self, "Outbound Control", control.PROTECTED_MESSAGE)
+            return
+        w = control.warning(r["id"], r["name"]) if mode == "blocked" else ""
+        if w and "including your chat with Ada" in w:
+            ans = QMessageBox.warning(self, "Block this program?", w,
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return
         if not self._unlock("outbound-control-set"):
             return
         w = control.warning(r["id"], r["name"])
-        confirmed = False
-        if mode == "blocked" and w:
+        confirmed = bool(mode == "blocked" and w and "including your chat with Ada" in w)
+        if mode == "blocked" and w and not confirmed:
             ans = QMessageBox.warning(self, "Block this system program?", w + "\n\nBlock it anyway?",
                                       QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ans != QMessageBox.Yes:

@@ -137,6 +137,23 @@ New programs start in **Auto / watch**. System updaters and core services (DNS, 
 synchronisation) start as **Granted**. If you try to block one of them, Linux Guard warns you first, and in the
 terminal you must confirm (or add `--yes`). **Use default**, or `default` in the terminal, restores the default.
 
+### Browsers, assistant apps and Linux Guard itself
+Before blocking any web browser, or the Grok Bot or Cursor desktop app, Linux Guard asks:
+> Blocking Brave will also cut off web apps you're using in it — including your chat with Ada. Block anyway?
+
+The window and notification actions show a confirmation dialog, with **No** selected first. The terminal asks
+you to type `y` or `yes`; add `--yes` to skip that question. For example:
+
+```bash
+linux-guard outbound set flatpak:com.brave.Browser blocked --yes
+```
+
+`--yes` means skip the confirmation question. Unblocking a program needs no extra confirmation.
+Linux Guard itself is always allowed and cannot be blocked. This includes ClamAV signature updates
+(`freshclam`), rfxn and YARA Forge updates, RDAP and RIPEstat address lookups, and Linux Guard's own updater.
+The root helper leaves these processes out of blocking rules, including when they share a control group with a
+blocked program. Browsers or other programs that you open from Linux Guard still follow their own settings.
+
 **Always ask** would show a question such as "Allow this program to connect to this host?" with Allow once,
 Allow always and Block. Doing that properly requires the kernel to hold each new connection until you answer
 (NFQUEUE). This needs more work and could not be verified in the development environment, so it is the next
@@ -184,6 +201,9 @@ installed `linux-guard` with `sudo` in front also works. Add `--json` for output
 
 ### How blocking works, and its limits
 
+- Blocked traffic is rejected immediately so the program does not wait for a timeout. TCP connections are
+  reset; other traffic gets an ICMP (IPv4) or ICMPv6 (IPv6) "administratively prohibited" answer. This applies
+  to both the `nft` command and the nftables library.
 - The helper checks running programs about once a second.
 - If a Linux control group (the group of processes that belongs to an app or service) contains only blocked
   programs, the whole group is blocked immediately.
@@ -333,6 +353,18 @@ On desktops without notification buttons, the same text is shown without buttons
 linux-guard outbound report --recent
 ~~~
 
+### Notifications about blocked connections
+While Outbound Watch is running in the background, or while you run `linux-guard outbound watch`, Linux Guard
+shows notifications such as:
+
+> Linux Guard blocked Brave from connecting to Google
+
+The destination is the owner of the address, its host name, or the address itself if neither is known.
+These notifications also appear in **Recent alerts** and in `linux-guard outbound report --recent`.
+Blocked-connection notifications are limited to one per program per minute; further blocked destinations are
+combined into a summary. Repeated attempts to the same destination are quiet until you unblock and block the
+program again. If no watch is running, the block still works but no notification is shown.
+
 ### Allow-list and telemetry list
 
 The allow-list contains known, expected pairs of program and destination, such as Steam with Steam's servers,
@@ -388,8 +420,11 @@ The country in a registration record is not necessarily where the server is.
 
 If you set a master password, Linux Guard asks for it before changing Outbound Control, and the root helper
 checks it too. The helper copies and its rules are owned by root.
+The prompt says, for example, `Linux Guard master password (to turn on Outbound Control):`. This is the separate
+password you created for Linux Guard, not your root password.
 To set, change or turn off the master password, enter your root password when asked; changing or turning it off
-also needs the current master password. If you forget it, click **Forgot master password?** or run
+also needs the current master password. After a wrong master password, Linux Guard shows how to recover it.
+You can then use the reset link in the password window, the reset button in Settings, or run
 `linux-guard lock reset`, then enter your root password to reset the master password.
 On Fedora and Bazzite, this is usually the same password you use for sudo.
 
@@ -402,6 +437,7 @@ On Fedora and Bazzite, this is usually the same password you use for sudo.
 | `~/.local/share/linux-guard/state/outbound-programs.json` | Programs already seen |
 | `~/.local/share/linux-guard/state/outbound-lookup-cache.json` | Saved owners and countries of destination addresses |
 | `~/.local/share/linux-guard/state/outbound-alerts.json` | The last 50 notifications |
+| `~/.local/share/linux-guard/state/outbound-blocked-notifications.json` | Timing and summaries for blocked-connection notifications |
 | `~/.local/share/linux-guard/state/outbound-notifications.json` | Notification timing and summaries waiting to be sent |
 | `~/.config/linux-guard/outbound-watch.json` | Whether the background watch was turned on or off; kept across upgrades |
 | `~/.config/linux-guard/outbound-policy.json` | Your mode for each program |
@@ -417,7 +453,11 @@ Logs and history stay on your computer. Linux Guard does not read the contents o
 `tests/test_outbound.py` tests connection reading, game and program detection, notifications, blocking plans,
 IP lookups and the window. Its harmless **Attack-Pattern Test Bench** entry imitates a program that repeatedly
 contacts a documentation address (203.0.113.0/24 is reserved for examples) and checks that it is reported once.
-It sends no network traffic and changes no firewall rules.
+It sends no network traffic. When supported, one test loads firewall rules inside a separate, temporary
+network namespace, which does not affect this computer's firewall.
+
+**Tested on Bazzite:** on 29 December 2026, commit `07309f8` passed the live tests. See the
+[Bazzite test results](OUTBOUND-WATCH-BAZZITE-TEST.md#test-results).
 
 To try the `outbound-watch` branch without changing an installed release, follow the
 [Bazzite test plan](OUTBOUND-WATCH-BAZZITE-TEST.md).

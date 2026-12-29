@@ -28,13 +28,6 @@ def ask_password(prompt):
     """Read a password: hidden from a terminal, or one line from a pipe. None = cancelled / nothing given."""
     try:
         if sys.stdin.isatty():
-            low = prompt.lower()
-            if low.startswith(("master password", "current master password")):
-                print("Forgot master password? Enter your root password to reset it: linux-guard lock reset",
-                      file=sys.stderr, flush=True)
-                if low.startswith("current"):
-                    print("You will also be asked: enter your root password to change or turn off the master password.",
-                          file=sys.stderr, flush=True)
             return getpass.getpass(prompt + " ")
         ln = sys.stdin.readline()
         return ln.rstrip("\n") if ln else None
@@ -583,7 +576,8 @@ def cmd_uninstall(purge=False, remove_app=False, keep_firewall=False, yes=False)
 
 def cmd_log(n=30):
     for r in read_log(n):
-        say(f"{r['time']}  {r['action']:<18} {r.get('path', '')}  {r.get('detail', '')}")
+        action, detail = lock.friendly_log(r)
+        say(f"{r['time']}  {action:<18} {r.get('path', '')}  {detail}")
     return 0
 
 
@@ -870,18 +864,22 @@ def cmd_lock(action="status"):
         if not lock.is_set():
             say("No master password is set.")
             return 0
-        pw = ask_password("Current master password:")
+        pw = ask_password("Linux Guard master password (to turn off the master password):")
         ok, msg = lock.remove(pw)
         say(msg)
         return 0 if ok else 1
     if action in ("set", "change"):
         cur = None
         if lock.is_set():
-            cur = ask_password("Current master password:")
-            if cur is None or not lock.verify(cur):
-                say("The current master password is wrong." + (f" Wait {lock.paused_for()} s." if lock.paused_for() else ""))
+            cur = ask_password("Current Linux Guard master password (to change the master password):")
+            if cur is None:
+                say("Cancelled - nothing was changed.")
                 return 1
-        new = ask_password(f"New master password (at least {lock.MIN_LEN} characters):")
+            if not lock.verify(cur):
+                say("The current master password is wrong." + (f" Wait {lock.paused_for()} s." if lock.paused_for() else "") +
+                    chr(10) + lock.FORGOT_HINT)
+                return 1
+        new = ask_password(f"New Linux Guard master password (at least {lock.MIN_LEN} characters):")
         if new is None:
             say("Cancelled.")
             return 1
@@ -935,7 +933,8 @@ def bug_report_text():
         L.append(f"(status could not be read: {type(e).__name__}: {e})")
     L += ["", "Last log lines:"]
     for rec in read_log(15):
-        L.append(f"{rec.get('time', '')}  {rec.get('action', '')}  {rec.get('path', '')}  {rec.get('detail', '')}")
+        action, detail = lock.friendly_log(rec)
+        L.append(f"{rec.get('time', '')}  {action}  {rec.get('path', '')}  {detail}")
     return redact("\n".join(L))
 
 

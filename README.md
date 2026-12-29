@@ -176,9 +176,13 @@ as well as game companions, game tools and VR programs. Viewing and watching nee
 
 - Each program and game can be **Granted**, **Blocked** or **Auto / watch** (the default for new programs).
   System updates and core services are Granted by default.
+  Blocking a web browser or the Grok Bot or Cursor app asks for confirmation first, because it can also cut off
+  chats with an assistant. Linux Guard's own updates and lookups are always allowed.
 - **Always ask** is planned for a later version. For interactive questions, use OpenSnitch.
 - Blocking is optional: `linux-guard outbound control on`. Turn it off and remove all its rules with
   `linux-guard outbound control off`. If the helper stops, connections work normally.
+  Blocked programs are told immediately that the connection was refused, and Outbound Watch shows a notification,
+  at most one per program per minute, which is also saved in **Recent alerts**.
   On Bazzite, where the `nft` command is usually missing, Linux Guard uses the system Python's nftables library.
   See the rules with `linux-guard outbound control rules`.
 - The monitor-only background watch turns on automatically when Linux Guard is installed, when the AppImage
@@ -192,6 +196,9 @@ as well as game companions, game tools and VR programs. Viewing and watching nee
   looks up the owner and country in public registries; see the guide to turn those automatic lookups off.
   New destinations are grouped by organisation or domain, and browsers only notify about telemetry.
 
+**Tested on Bazzite:** Outbound Watch and Outbound Control passed live testing on 29 December 2026
+([results](docs/OUTBOUND-WATCH-BAZZITE-TEST.md#test-results)).
+
 Read the [Outbound Watch guide](docs/OUTBOUND-WATCH.md) and the
 [Bazzite test plan](docs/OUTBOUND-WATCH-BAZZITE-TEST.md).
 
@@ -202,8 +209,9 @@ a salted hash, in the root-owned file `/etc/linux-guard/<your user id>/master-pa
 This works on Fedora Kinoite and Bazzite because `/etc` is writable.
 
 Setting, changing, turning off or resetting it requires the computer's root password. Changing it or turning it
-off also requires the current master password. If you forgot it, click **Forgot master password?** in the
-password window or run `linux-guard lock reset`, then enter your root password.
+off also requires the current master password. The Linux Guard master password is separate from your root
+password. If you enter an incorrect master password, Linux Guard shows a hint; you can then click the reset link
+in the password window or run `linux-guard lock reset`, then enter your root password.
 On Fedora and Bazzite, the root password is usually the same password you use for sudo.
 
 After five wrong master passwords, Linux Guard pauses password attempts for 60 seconds.

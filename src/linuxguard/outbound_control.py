@@ -52,11 +52,85 @@ def load_policy():
             renamed = old.startswith("desktop:") and new == desktop_id(old.split(":", 1)[1])
             if mode == "blocked" or (renamed and new not in programs):
                 programs[new] = mode
+    if programs:
+        from . import outbound_apps
+        for k in list(programs):
+            if outbound_apps.own_program(k):
+                programs[k] = "granted"
     return {"default": "watch", "programs": programs}
 
 
+PROTECTED_MESSAGE = ("Linux Guard, its updates and ClamAV signature updates are always allowed. "
+                     "They cannot be blocked.")
+
+def protected(key, name=""):
+    from . import outbound_apps
+    return outbound_apps.own_program(key) or (
+        str(name).strip().lower() in ("linux guard", "linux-guard", "freshclam", "clamav signature updates"))
+
+
+def assistant_app(key="", name=""):
+    import re
+    values = [str(key or ""), str(name or "")]
+    for v in values:
+        s = v.lower().strip()
+        if ":" in s:
+            s = s.split(":", 1)[1]
+        s = s.rsplit("/", 1)[-1]
+        if re.fullmatch(r"(?:cursor|cursor-appimagelauncher|cursor-nightly|cursor-bin|"
+                        r"co\.anysphere\.cursor|anysphere\.cursor|"
+                        r"grok(?:[ _-]?bot|[ _-]?build|[ _-]?desktop)?|"
+                        r"(?:ai|com|org)\.(?:x|xai|grok)\.grok(?:[._-]?bot)?|"
+                        r"grok[-_ ]?bot.*)", s):
+            return True
+        if re.search(r"^(?:grok|cursor)[-_ ].*\.appimage$", s):
+            return True
+    return False
+
+
+def chat_warning(key, name=""):
+    from . import outbound_grouping
+    display = str(name or key)
+    is_browser = outbound_grouping.is_browser({"id": key, "name": display})
+    if not is_browser:
+        # A browser started in another packaging format keeps its friendly name here.
+        n = display.lower().strip()
+        if n in outbound_grouping.BROWSER_NAMES and str(key).split(":", 1)[0] in (
+                "app", "flatpak", "snap", "appimage", "desktop"):
+            is_browser = True
+    if str(key).startswith(("flatpak:", "snap:", "appimage:")) and not is_browser:
+        try:
+            from . import outbound
+            saved = outbound.load_inventory().get(key)
+            if isinstance(saved, dict):
+                is_browser = outbound_grouping.is_browser(dict(saved, id=key))
+        except (OSError, ValueError):
+            pass
+    if is_browser or assistant_app(key, display):
+        if display == key and ":" in str(key):
+            known = {
+                "flatpak:com.brave.Browser": "Brave",
+                "flatpak:org.mozilla.firefox": "Firefox",
+            }
+            from . import outbound_apps
+            rest = str(key).split(":", 1)[1]
+            if key in known:
+                display = known[key]
+            elif rest in outbound_apps.FLATPAK_DESC:
+                display = outbound_apps.FLATPAK_DESC[rest][0]
+            elif rest.lower() in outbound_apps.BROWSERS_KNOWN:
+                display = outbound_apps.BROWSERS_KNOWN[rest.lower()][0]
+            else:
+                display = rest
+        return (f"Blocking {display} will also cut off web apps you're using in it — "
+                "including your chat with Ada. Block anyway?")
+    return ""
+
+
 def mode_for(policy, key, name="", process=""):
-    from .outbound_apps import default_mode
+    from .outbound_apps import default_mode, own_program
+    if own_program(key):
+        return "granted"
     progs = policy.get("programs", {})
     for k in (key, name, process):
         if k and k in progs:
@@ -335,6 +409,11 @@ def resolve_program(text):
 
 
 def warning(key, name):
+    if protected(key, name):
+        return PROTECTED_MESSAGE
+    chat = chat_warning(key, name)
+    if chat:
+        return chat
     if key.startswith("update:"):
         return (f"WARNING: {name} installs Linux, firmware or app updates. Blocking it can stop security updates. "
                 "Leave it Granted unless you are sure.")
@@ -371,6 +450,8 @@ def set_mode(key, mode, confirmed=False, name=""):
         raise RuntimeError(ASK_MESSAGE)
     if mode not in ("granted", "blocked", "watch", "default"):
         raise RuntimeError("mode must be granted, blocked, watch or default")
+    if protected(key, name) and mode in ("blocked", "watch"):
+        raise RuntimeError(PROTECTED_MESSAGE)
     w = warning(key, name or key)
     if mode == "blocked" and w and not confirmed:
         raise RuntimeError(w)

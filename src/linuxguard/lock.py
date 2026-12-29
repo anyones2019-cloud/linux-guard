@@ -35,7 +35,13 @@ ACTIONS = {
     "self-update": "update Linux Guard to the newest version",
     "lock-off": "turn off the master password",
     "lock-change": "change the master password",
+    "outbound-watch-off": "turn off Outbound Watch",
+    "outbound-control-set": "change a program's Outbound Control setting",
+    "outbound-control-on": "turn on Outbound Control",
+    "outbound-control-off": "turn off Outbound Control",
 }
+
+FORGOT_HINT = "(Forgot it? Run: linux-guard lock reset — this asks for your root password)"
 
 BROKEN = ("The protected master password record is missing or damaged. Linux Guard stays locked. "
           "Enter your root password to reset the master password with: linux-guard lock reset")
@@ -266,7 +272,7 @@ def set_password(new, current=None, gui=False):
         return False, BROKEN
     changing = st != "none"
     if changing and not verify(current or ""):
-        return False, "The current master password is wrong."
+        return False, "The current master password is wrong.\n" + FORGOT_HINT
     why = check_strength(new)
     if why:
         return False, why
@@ -281,6 +287,11 @@ def set_password(new, current=None, gui=False):
     leftover = _drop_legacy()
     log_action("master-password", detail="changed" if changing else "set")
     return True, "Master password saved." + leftover
+
+
+def had_wrong_password():
+    st = read_state("lock.json", {}) or {}
+    return bool(st.get("fails") or paused_for())
 
 
 def paused_for():
@@ -327,7 +338,7 @@ def remove(current, gui=False):
     if status == "broken":
         return False, BROKEN
     if not verify(current or ""):
-        return False, "The current master password is wrong."
+        return False, "The current master password is wrong.\n" + FORGOT_HINT
     ok, msg = _root_change(None, "turn off the master password", gui=gui)
     if not ok:
         return False, msg
@@ -348,7 +359,23 @@ def reset_with_admin(gui=False):
 
 
 def describe(action):
-    return ACTIONS.get(action, action)
+    return ACTIONS.get(action, "change a protected Linux Guard setting")
+
+
+def friendly_log(record):
+    """Show protected actions in plain English, including entries saved by earlier versions."""
+    action = str(record.get("action", ""))
+    detail = str(record.get("detail", ""))
+    if action in ACTIONS:
+        text = ACTIONS[action]
+        action = text[:1].upper() + text[1:]
+    if action == "unlocked" and detail in ACTIONS:
+        detail = ACTIONS[detail]
+    if action == "master-password" and detail.startswith("wrong password for: "):
+        key = detail[len("wrong password for: "):]
+        if key in ACTIONS:
+            detail = "wrong password for: " + ACTIONS[key]
+    return action, detail
 
 
 def session_password():
@@ -368,20 +395,21 @@ def require(action, ask):
         return True, ""
     if status == "broken":
         try:
-            log_action("master-password", detail=f"protected record missing or damaged; refused {action}")
+            log_action("master-password", detail=f"protected record missing or damaged; refused to {describe(action)}")
         except OSError:
             pass
         return False, BROKEN
     left = paused_for()
     if left:
         return False, f"Too many wrong passwords. Try again in {left} s."
-    pw = ask(f"Master password needed to {describe(action)}:")
+    pw = ask(f"Linux Guard master password (to {describe(action)}):")
     if pw is None:
         return False, "Cancelled - nothing was changed."
     if verify(pw):
-        log_action("unlocked", detail=action)
+        log_action("unlocked", detail=describe(action))
         return True, ""
-    log_action("master-password", detail=f"wrong password for: {action}")
+    log_action("master-password", detail=f"wrong password for: {describe(action)}")
     left = paused_for()
     return False, ("Wrong master password - nothing was changed." +
-                   (f" Too many tries; wait {left} s." if left else ""))
+                   (f" Too many tries; wait {left} s." if left else "") +
+                   "\n" + FORGOT_HINT)

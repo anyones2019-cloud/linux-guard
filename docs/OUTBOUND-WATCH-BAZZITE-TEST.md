@@ -21,6 +21,28 @@ Steps 52a to 52d check automatic background watching later, only after you insta
 If you downloaded the test branch earlier, run `git -C ~/linux-guard-outbound-test pull` to get the latest test version.
 
 
+## Test results
+**Passed — 29 December 2026, commit `07309f8`, David's Bazzite PC.**
+
+| Test | Result |
+|---|---|
+| `outbound list`, games, the GUI, IP lookup, watch and notifications | Passed |
+| `lock reset` using the root password | Passed |
+| `control on` using the libnftables library | Passed |
+| Blocking Brave (`flatpak:com.brave.Browser`) | Passed |
+| Blocking Albion Online (`steam:761890`) | Passed: 9 processes blocked; the launcher kept showing "Retrying" |
+| Unblocking | Passed |
+| Fail-open after `sudo systemctl kill linux-guard-outbound-control.service` | Passed: traffic resumed in about 15 seconds |
+| `control off` | Passed: the helper and its firewall rules were removed |
+
+During that test, blocking Brave also stopped the assistant chat opened in Brave. Later changes add immediate
+rejection instead of silent dropping, blocked-connection notifications, a confirmation before blocking browsers
+and assistant apps, protection for Linux Guard's own connections, and clearer master-password prompts.
+Those later changes were checked with automated tests.
+
+The password-recovery step below reflects the later changes: the reset link appears after a wrong master
+password.
+
 ## A. Get and run the branch
 
 ### 1. Check your installed version. Note what it prints.
@@ -337,7 +359,7 @@ rm -rf ~/linux-guard-outbound-test-data/config/linux-guard
 ./test-outbound-run.sh outbound set LG-Test-Game blocked
 ```
 
-### 40. Close and reopen the test window, then press **Turn off Outbound Control**. The password window should show **Forgot master password?**. Click that link to reset it, or press **Cancel** and use the terminal in the next step.
+### 40. Close and reopen the test window, then press **Turn off Outbound Control**. The password window should explain which action needs the master password and show the reset link because step 39 used a wrong password. Click that link to reset it, or press **Cancel** and use the terminal in the next step.
 
 ### 41. If you did not reset it in the window, reset the master password here. Enter your root password when asked.
 

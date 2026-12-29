@@ -45,7 +45,7 @@ computer: app-menu entries, Flatpaks, Snaps, AppImages, Steam, Heroic, Lutris an
 
 **MASTER PASSWORD MOVES INTO THE ROOT'S SAFE!**
 The master password is now kept in protected, root-owned storage. Enter your root password to set, change,
-turn off or reset the master password. The password window has a Forgot master password? link.
+turn off or reset the master password. After a wrong guess, the next password window has a link to reset it.
 An existing master password moves automatically on first start.
 
 **QUIETER WATCHMAN! NO MORE DOZENS OF POP-UPS FROM YOUR WEB BROWSER!**
@@ -54,6 +54,24 @@ quietly unless a telemetry destination appears, and private network or VPN tunne
 Each program sends no more than one notification a minute!
 POP-UPS STAY LONG ENOUGH TO READ! Normal alerts last 15 seconds, adjustable in Settings, and telemetry warnings
 stay until dismissed. Click an alert to open its entry, or read the last 50 under **Recent alerts**.
+
+**BLOCKED PROGRAMS GET THE BAD NEWS AT ONCE!**
+Outbound Control now rejects blocked connections instead of silently dropping them: TCP connections are reset,
+and other traffic receives an ICMP or ICMPv6 refusal, with either firewall method.
+**READ WHO WAS STOPPED!** Linux Guard announces blocked connections, at most once a minute per program with
+a summary, and keeps those announcements in **Recent alerts**.
+
+**MIND THE CHAT! LINUX GUARD ASKS BEFORE BLOCKING YOUR BROWSER!**
+Blocking a web browser, Grok Bot or Cursor now asks for confirmation in the window, in notifications and in the
+terminal (`--yes` skips the terminal question). Linux Guard's own connections and updates are always allowed.
+
+**CLEAR AS DAY! THE PASSWORD PROMPT SAYS WHAT IT NEEDS!**
+The terminal and the window now name each protected action in plain English. Only after a wrong master password
+does Linux Guard show how to reset it with the root password.
+
+**Tested on Bazzite:** On 29 December 2026, commit `07309f8` passed live tests of Outbound Watch, games, the GUI,
+IP lookup, notifications, master-password reset, blocking and unblocking with libnftables, fail-open and removal.
+See [Bazzite test results](docs/OUTBOUND-WATCH-BAZZITE-TEST.md#test-results).
 
 ## 1.1.0 - 2026-12-27
 

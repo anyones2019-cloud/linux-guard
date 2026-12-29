@@ -144,10 +144,20 @@ class ProtectedLock(unittest.TestCase):
         self.assertTrue(lock.verify("oldpass1"))
 
     def test_cli_prompt_mentions_reset(self):
+        lock.set_password("secret99")
+        self.stderr.seek(0)
+        self.stderr.truncate(0)
         with mock.patch.object(sys.stdin, "isatty", return_value=True), \
-             mock.patch.object(cli.getpass, "getpass", return_value="x"):
-            self.assertEqual(cli.ask_password("Master password needed to change settings:"), "x")
-        self.assertIn("linux-guard lock reset", self.stderr.getvalue())
+             mock.patch.object(cli.getpass, "getpass", return_value="x") as ask:
+            self.assertEqual(cli.ask_password("Linux Guard master password (to change settings):"), "x")
+            self.assertNotIn("lock reset", self.stderr.getvalue())
+            ok, msg = lock.require("settings", cli.ask_password)
+            self.assertFalse(ok)
+            self.assertIn(lock.FORGOT_HINT, msg)
+            self.assertEqual(ask.call_args[0][0], "Linux Guard master password (to change settings): ")
+        self.assertTrue(lock.had_wrong_password())
+        self.assertTrue(lock.verify("secret99"))
+        self.assertFalse(lock.had_wrong_password())
 
     def test_outbound_helper_checks_master_password(self):
         lock.set_password("secret99")
@@ -186,7 +196,8 @@ class ProtectedLock(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         lock.set_password("secret99")
         d = gui.PasswordDialog(None, "Master password", "Type the master password:")
-        self.assertIn("Forgot master password?", d.forgot.text())
+        self.assertIn("linux-guard lock reset", d.forgot.text())
+        self.assertTrue(d.forgot.isHidden())
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as q, \
              mock.patch.object(QMessageBox, "information"):
             d.forgot.linkActivated.emit("#reset")

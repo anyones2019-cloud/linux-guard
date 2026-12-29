@@ -481,7 +481,9 @@ class T05Control(Base):
         for line in r.splitlines():
             if " table " in " " + line and "delete" in line:
                 self.assertIn(H.TABLE, line)
-        self.assertEqual(H.ruleset(1000, {"cgroups": [], "tcp": [], "udp": []}).count(" drop"), 2)
+        empty = H.ruleset(1000, {"cgroups": [], "tcp": [], "udp": []})
+        self.assertNotIn(" drop", empty)
+        self.assertEqual(empty.count(" reject with "), 3)
 
     def test_helper_rejects_bad_input(self):
         with self.assertRaises(ValueError):
@@ -2177,6 +2179,311 @@ class T19NotificationHistory(Base):
                 if server:
                     server.shutdown(socket.SHUT_RDWR)
                     server.close()
+
+
+class T20FinalFixes(Base):
+    def grouped_plan(self):
+        g = {"id": "flatpak:com.brave.Browser", "name": "Brave",
+             "cgroups": [], "tcp": [40000], "udp": [40001]}
+        return {"cgroups": [], "tcp": [40000], "udp": [40001], "processes": [1], "groups": [g]}
+
+    def assert_rejects(self, script):
+        self.assertIn("meta l4proto tcp counter reject with tcp reset", script)
+        self.assertIn("meta nfproto ipv4 counter reject with icmp type admin-prohibited", script)
+        self.assertIn("meta nfproto ipv6 counter reject with icmpv6 type admin-prohibited", script)
+        self.assertNotRegex(script, r"\bdrop\b")
+        self.assertIn("timeout 15s", script)
+
+    def test_reject_rules_with_both_backends(self):
+        plan = self.grouped_plan()
+        for p in (plan, {"cgroups": [], "tcp": [40000], "udp": [40001]}):
+            script = H.ruleset(1000, p)
+            self.assert_rejects(script)
+            calls = []
+            def run(args, **kw):
+                calls.append((args, kw))
+                return subprocess.CompletedProcess(args, 0, '{"nftables": []}', "")
+            with mock.patch.object(H, "nft_bin", return_value="/usr/sbin/nft"), \
+                 mock.patch.object(H.subprocess, "run", side_effect=run):
+                H.run_nft(script)
+                self.assertEqual(json.loads(H._listing("capture")), {"nftables": []})
+            self.assert_rejects(calls[0][1]["input"])
+            self.assertEqual(calls[1][0], ["/usr/sbin/nft", "-j", "list", "table", "inet", H.TABLE])
+
+            runner, state = T13NftBackends.fake_python(self)
+            with mock.patch.object(H, "nft_bin", return_value=None), \
+                 mock.patch.object(H, "SYSTEM_PYTHON", str(runner)):
+                H.run_nft(script)
+                saved = json.loads(state.read_text())
+                self.assert_rejects(saved["tables"]["inet linux_guard_outbound"])
+                self.assertIn("nftables", json.loads(H._listing("capture")))
+
+    def test_reject_rules_in_isolated_network(self):
+        if not os.path.exists("/usr/sbin/nft") or not shutil.which("unshare"):
+            self.skipTest("nft or unshare is not available")
+        probe = subprocess.run(["unshare", "-Urn", "true"], capture_output=True, text=True)
+        if probe.returncode:
+            self.skipTest("isolated network namespaces are not available")
+        plans = [self.grouped_plan(), {"cgroups": [], "tcp": [40000], "udp": [40001]}]
+        for p in plans:
+            script = H.ruleset(0, p)
+            cmd = ("/usr/sbin/nft -f - && "
+                   "/usr/sbin/nft -j list table inet linux_guard_outbound")
+            r = subprocess.run(["unshare", "-Urn", "sh", "-c", cmd], input=script,
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = json.loads(r.stdout)
+            rejects = [expr["reject"]
+                       for item in data["nftables"] if "rule" in item
+                       for expr in item["rule"].get("expr", []) if "reject" in expr]
+            self.assertTrue(rejects)
+
+    def test_helper_captures_rejected_destinations(self):
+        state = self.f.root / "helper-state"
+        plan = self.grouped_plan()
+        listing = {"nftables": [
+            {"set": {"name": "seen0_4", "elem": [{"elem": {"val": "8.8.8.8", "expires": 20, "timeout": 30}}]}},
+            {"set": {"name": "seen0_6", "elem": ["2001:4860::8888"]}},
+            {"set": {"name": "tcp_ports", "elem": [40000]}},
+        ]}
+        with mock.patch.object(H, "STATE", state), mock.patch.object(H, "run_nft"), \
+             mock.patch.object(H, "_listing", return_value=json.dumps(listing)):
+            d = H.Daemon(UID, str(self.f.home))
+            with mock.patch.object(d.planner, "plan", return_value=plan):
+                d.tick(force=True)
+                d.capture()
+                d.capture()
+                r = d.handle({"op": "blocked-events"})
+                self.assertTrue(r["ok"])
+                self.assertEqual([e["remote_ip"] for e in r["events"]], ["8.8.8.8", "2001:4860::8888"])
+                self.assertEqual(r["events"][0]["program"], "Brave")
+                d.tick(force=True)
+                self.assertEqual(len(d.handle({"op": "blocked-events"})["events"]), 2)
+
+    def test_blocked_notifications_are_limited_and_saved(self):
+        from linuxguard import outbound_blocked as B, outbound_alerts as AL, outbound_explain as E
+        policy = {"default": "watch", "programs": {"flatpak:com.brave.Browser": "blocked",
+                                                  "steam:761890": "blocked"}}
+        write(C.policy_file(), policy)
+        AL.path().unlink(missing_ok=True)
+        B.state_file().unlink(missing_ok=True)
+        self.addCleanup(lambda: AL.path().unlink(missing_ok=True))
+        self.addCleanup(lambda: B.state_file().unlink(missing_ok=True))
+        sent = []
+        n = B.Notifier(send=lambda *a: sent.append(a))
+        names = {"198.51.100.1": "www.google.com", "198.51.100.2": "mail.google.com",
+                 "198.51.100.3": "github.com", "198.51.100.4": "www.mozilla.org",
+                 "198.51.100.5": "one.example.org"}
+        def lookup(keys, timeout=1):
+            return {k: names.get(k[1]) for k in keys}
+        events = []
+        def add(ip, key="flatpak:com.brave.Browser", name="Brave"):
+            events.append({"seq": len(events) + 1, "app_id": key, "program": name, "remote_ip": ip})
+        with mock.patch.object(outbound, "lookups", side_effect=lookup), \
+             mock.patch.object(E, "read_cache", return_value={}), \
+             mock.patch.object(B.time, "time", return_value=1000) as clock:
+            add("198.51.100.1")
+            n.process("boot", events)
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0][0], "Linux Guard blocked Brave from connecting to Google (google.com)")
+            clock.return_value = 1010
+            add("198.51.100.2")
+            add("198.51.100.3")
+            add("198.51.100.4")
+            n.process("boot", events)
+            self.assertEqual(len(sent), 1)
+            add("198.51.100.5", "steam:761890", "Albion Online")
+            n.process("boot", events)
+            self.assertEqual(len(sent), 2)
+            self.assertIn("Albion Online", sent[1][0])
+            clock.return_value = 1061
+            n.process("boot", events)
+            self.assertEqual(len(sent), 3)
+            self.assertEqual(sent[2][0], "Linux Guard blocked Brave from connecting to 2 destinations")
+            self.assertIn("github.com", sent[2][1])
+            self.assertIn("mozilla.org", sent[2][1])
+            clock.return_value = 1130
+            n.process("boot", events)
+            self.assertEqual(len(sent), 3)
+            # A restarted helper starts numbering events again.
+            policy["programs"]["steam:761890"] = "granted"
+            write(C.policy_file(), policy)
+            n.process("boot", [])
+        alerts = AL.recent()
+        self.assertEqual(len(alerts), 3)
+        self.assertEqual({a["title"] for a in alerts}, {s[0] for s in sent})
+        self.assertTrue(all(s[3].get("alert_id") for s in sent))
+
+    def save_protected_policy(self, mode="blocked"):
+        write(C.policy_file(), {"default": "watch", "programs": {"app:linux-guard": mode,
+                                                                "app:freshclam": mode}})
+
+    def test_linux_guard_is_never_blocked(self):
+        from linuxguard import outbound_explain as E
+        f = self.f
+        shared = f"/user.slice/user-{UID}.slice/shared-browser.scope"
+        ports = [f.sock("198.51.100.1", lport=42001), f.sock("198.51.100.2", lport=42002),
+                 f.sock("198.51.100.3", lport=42003, proto="udp"),
+                 f.sock("198.51.100.4", lport=42004)]
+        f.process(10, "brave", [ports[0]], exe="/usr/bin/brave", cg=shared)
+        f.process(11, "python3", [ports[1]], exe="/usr/bin/python3",
+                  args=["/usr/bin/python3", "-I", "-c",
+                        "import sys; from linuxguard.cli import main; sys.exit(main())"], cg=shared)
+        f.process(12, "freshclam", [ports[2]], exe="/usr/bin/freshclam")
+        f.process(13, "curl", [ports[3]], exe="/usr/bin/curl")
+        write(f.proc / "13/stat", "13 (curl) " + " ".join(["S", "11"] + ["0"] * 17 + ["100"] + ["0"] * 10))
+        plan = T05Control.plan(self, {"app:brave": "blocked", "app:linux-guard": "blocked",
+                                      "app:freshclam": "blocked", "app:curl": "blocked"})
+        self.assertEqual(plan["processes"], [10])
+        self.assertEqual(plan["cgroups"], [])
+        self.assertEqual(plan["tcp"], [42001])
+        self.assertEqual(plan["udp"], [])
+        self.assertTrue(A.own_process({"exe": "/tmp/.mount_LinuxG/AppRun", "comm": "linux-guard",
+                                      "args": [], "env": {"APPIMAGE": "/home/u/Linux-Guard-x86_64.AppImage"}}))
+        self.assertTrue(A.own_process({"exe": "/usr/bin/python3", "comm": "python3",
+                                      "args": ["python3", "-m", "linuxguard"], "env": {}}))
+        self.assertFalse(A.own_process({"exe": "/usr/bin/brave", "comm": "brave",
+                                       "args": ["brave", "linux-guard"], "env": {}}))
+
+        self.save_protected_policy()
+        self.assertEqual(set(C.load_policy()["programs"].values()), {"granted"})
+        self.assertEqual(set(H.validate_policy({"programs": {"app:linux-guard": "blocked",
+                                                            "app:freshclam": "blocked"}})["programs"].values()),
+                         {"granted"})
+        for key in ("app:linux-guard", "linux-guard", "app:freshclam"):
+            with self.assertRaisesRegex(RuntimeError, "always allowed"):
+                C.set_mode(key, "blocked", confirmed=True)
+        ok, msg = E.perform("block", {"app_id": "app:linux-guard", "program": "Linux Guard"})
+        self.assertFalse(ok)
+        self.assertIn("always allowed", msg)
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(cli, "unlock") as unlock:
+            self.assertEqual(cli.main(["outbound", "set", "app:linux-guard", "blocked", "--yes"]), 1)
+            unlock.assert_not_called()
+        self.assertIn("always allowed", out.getvalue())
+
+    def run_cli(self, args, tty=False, answer="n"):
+        stdin = mock.Mock()
+        stdin.isatty.return_value = tty
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", stdin), \
+             mock.patch("builtins.input", return_value=answer) as inp, \
+             mock.patch.object(C, "status", return_value={"enabled": False}), \
+             mock.patch.object(C, "resolve_program", side_effect=lambda p: {
+                 "Brave": ("flatpak:com.brave.Browser", "Brave"),
+                 "Firefox": ("app:firefox", "Firefox"),
+                 "Cursor": ("app:cursor", "Cursor"),
+                 "Grok Bot": ("appimage:grok-bot", "Grok Bot"),
+                 "curl": ("app:curl", "curl")}[p]), \
+             mock.patch.object(cli, "unlock", return_value=True), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = cli.main(["outbound", "set", *args])
+        return rc, out.getvalue(), inp
+
+    def test_cli_confirms_browsers_and_assistants(self):
+        for app in ("Brave", "Firefox", "Cursor", "Grok Bot"):
+            expected = (f"Blocking {app} will also cut off web apps you're using in it — "
+                        "including your chat with Ada. Block anyway?")
+            rc, out, inp = self.run_cli([app, "blocked"], tty=True, answer="n")
+            self.assertEqual(rc, 1, out)
+            self.assertIn(expected, inp.call_args[0][0])
+            rc, out, inp = self.run_cli([app, "blocked"], tty=False)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("--yes", out)
+            self.assertEqual(C.load_policy()["programs"], {})
+        rc, out, inp = self.run_cli(["Brave", "blocked"], tty=True, answer="y")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(C.load_policy()["programs"]["flatpak:com.brave.Browser"], "blocked")
+        rc, out, inp = self.run_cli(["Brave", "granted"], tty=True)
+        self.assertEqual(rc, 0, out)
+        inp.assert_not_called()
+        rc, out, inp = self.run_cli(["Cursor", "blocked", "--yes"])
+        self.assertEqual(rc, 0, out)
+        inp.assert_not_called()
+        rc, out, inp = self.run_cli(["curl", "blocked"], tty=True)
+        self.assertEqual(rc, 0, out)
+        inp.assert_not_called()
+        for key in ("app:zen",):
+            self.assertTrue(C.chat_warning(key))
+        self.assertFalse(C.chat_warning("steam:761890", "Albion Online"))
+
+    def test_gui_and_notification_confirm_browser_blocking(self):
+        from types import SimpleNamespace
+        from linuxguard import gui, outbound_gui as OG, outbound_explain as E
+        gui.setup_qt_env()
+        app = gui.make_app()
+        panel = SimpleNamespace(selected=lambda: {"row": {"id": "flatpak:com.brave.Browser", "name": "Brave"}},
+                                _unlock=mock.Mock(return_value=True), _change=mock.Mock())
+        Q = OG.QMessageBox
+        with mock.patch.object(Q, "warning", return_value=Q.No) as warning:
+            OG.OutboundPanel.set_mode(panel, "blocked")
+            self.assertEqual(warning.call_args[0][2],
+                             "Blocking Brave will also cut off web apps you're using in it — "
+                             "including your chat with Ada. Block anyway?")
+            self.assertEqual(warning.call_args[0][-1], Q.No)
+            panel._change.assert_not_called()
+            panel._unlock.assert_not_called()
+        with mock.patch.object(Q, "warning", return_value=Q.Yes) as warning, \
+             mock.patch.object(C, "status", return_value={"enabled": False}):
+            OG.OutboundPanel.set_mode(panel, "blocked")
+            self.assertEqual(warning.call_count, 1)
+            panel._change.call_args[0][0]()
+            self.assertEqual(C.load_policy()["programs"]["flatpak:com.brave.Browser"], "blocked")
+
+        with mock.patch.object(C, "status", return_value={"enabled": True}), \
+             mock.patch.object(C, "set_mode") as change:
+            confirm = mock.Mock(return_value=False)
+            ok, _ = E.perform("block", {"app_id": "app:cursor", "program": "Cursor"},
+                              unlock=lambda: True, confirm=confirm)
+            self.assertFalse(ok)
+            self.assertIn("including your chat with Ada", confirm.call_args[0][0])
+            change.assert_not_called()
+
+        panel.selected = lambda: {"row": {"id": "app:linux-guard", "name": "Linux Guard"}}
+        panel._change.reset_mock()
+        with mock.patch.object(Q, "information") as info:
+            OG.OutboundPanel.set_mode(panel, "blocked")
+            self.assertIn("always allowed", info.call_args[0][2])
+        panel._change.assert_not_called()
+        self.assertIsNotNone(app)
+
+    def test_clear_master_password_prompts(self):
+        from linuxguard import gui, lock
+        stdin = mock.Mock()
+        with mock.patch.object(lock, "state", return_value=("protected", {})), \
+             mock.patch.object(lock, "paused_for", return_value=0), \
+             mock.patch.object(lock, "verify", return_value=False), \
+             mock.patch.object(sys, "stdin", stdin):
+            stdin.isatty.return_value = True
+            err, out = io.StringIO(), io.StringIO()
+            with mock.patch("getpass.getpass", return_value="wrong") as ask, \
+                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                self.assertFalse(cli.unlock("outbound-control-on"))
+            self.assertEqual(ask.call_args[0][0], "Linux Guard master password (to turn on Outbound Control): ")
+            self.assertEqual(err.getvalue(), "")
+            self.assertIn("(Forgot it? Run: linux-guard lock reset — this asks for your root password)",
+                          out.getvalue())
+            for action, words in (("outbound-control-off", "turn off Outbound Control"),
+                                  ("outbound-control-set", "change a program's Outbound Control setting"),
+                                  ("outbound-watch-off", "turn off Outbound Watch")):
+                self.assertEqual(lock.describe(action), words)
+            self.assertNotIn("unknown-action", lock.describe("unknown-action"))
+            with mock.patch.object(lock, "verify", return_value=True), \
+                 mock.patch("getpass.getpass", return_value="right"), \
+                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()) as good:
+                self.assertTrue(cli.unlock("outbound-control-on"))
+            self.assertNotIn("Forgot", good.getvalue())
+
+        gui.setup_qt_env()
+        app = gui.make_app()
+        with mock.patch.object(lock, "is_set", return_value=True):
+            d = gui.PasswordDialog(None, "Master password",
+                                   "Linux Guard master password (to turn on Outbound Control):")
+            self.assertTrue(d.forgot.isHidden())
+            d.show_forgot()
+            self.assertFalse(d.forgot.isHidden())
+            d.close()
+        self.assertIsNotNone(app)
+
 
 
 if __name__ == "__main__":

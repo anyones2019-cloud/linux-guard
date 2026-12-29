@@ -119,12 +119,13 @@ class PasswordDialog(QDialog):
         self.setWindowTitle(title)
         lay = QVBoxLayout(self)
         lab = QLabel(text)
+        lab.setTextFormat(Qt.PlainText)
         lab.setWordWrap(True)
         lay.addWidget(lab)
         form = QFormLayout()
         self.p1 = QLineEdit()
         self.p1.setEchoMode(QLineEdit.Password)
-        form.addRow("New password:" if new else "Password:", self.p1)
+        form.addRow("New master password:" if new else "Master password:", self.p1)
         self.p2 = None
         if new:
             self.p2 = QLineEdit()
@@ -137,15 +138,22 @@ class PasswordDialog(QDialog):
         self.forgot = None
         self.was_reset = False
         if not new and lock.is_set():
-            self.forgot = QLabel('<a href="#reset">Forgot master password?</a>')
+            self.forgot = QLabel('(Forgot it? Run: <a href="#reset">linux-guard lock reset</a>'
+                                 ' — this asks for your root password)')
+            self.forgot.setWordWrap(True)
             self.forgot.setTextInteractionFlags(Qt.TextBrowserInteraction)
             self.forgot.linkActivated.connect(self._forgot)
             lay.addWidget(self.forgot)
+            self.forgot.setVisible(lock.had_wrong_password())
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.p1.setFocus()
+
+    def show_forgot(self):
+        if self.forgot is not None:
+            self.forgot.setVisible(True)
 
     def _forgot(self, *_):
         text = (lock.root_message("reset the master password") + ".\n\n"
@@ -1050,14 +1058,18 @@ class Main(QMainWindow):
     def on_lock_set(self):
         cur = None
         if lock.is_set():
-            d = PasswordDialog(self, "Master password", "Type the current master password.\n"
-                               "After that: Enter your root password to change the master password.")
+            d = PasswordDialog(self, "Master password",
+                               "Current Linux Guard master password (to change the master password):")
             if d.exec() != QDialog.Accepted:
                 return
             cur = d.password()
             if not lock.verify(cur):
+                d.err.setText("The current master password is wrong." +
+                              (f" Wait {lock.paused_for()} s." if lock.paused_for() else ""))
+                d.show_forgot()
                 QMessageBox.warning(self, APP_NAME, "The current master password is wrong." +
-                                    (f" Wait {lock.paused_for()} s." if lock.paused_for() else ""))
+                                    (f" Wait {lock.paused_for()} s." if lock.paused_for() else "") +
+                                    chr(10) + lock.FORGOT_HINT)
                 return
         d = PasswordDialog(self, "Master password",
                            "Choose a master password. It is asked before anyone switches Linux Guard's protection off, "
@@ -1074,8 +1086,8 @@ class Main(QMainWindow):
         self.refresh_log()
 
     def on_lock_off(self):
-        d = PasswordDialog(self, "Master password", "Type the master password to turn it off:\n"
-                           "After that: Enter your root password to turn off the master password.")
+        d = PasswordDialog(self, "Master password",
+                           "Linux Guard master password (to turn off the master password):")
         if d.exec() != QDialog.Accepted:
             return
         ok, msg = lock.remove(d.password(), gui=True)
@@ -1690,7 +1702,8 @@ class Main(QMainWindow):
             a = r.get("action", "")
             color = RED() if a in ("quarantined", "email-threat", "not-curable") else (
                 GREEN() if a in ("cured", "email-cured", "update", "selftest") else None)
-            add_row(self.ltable, [r.get("time", ""), a, r.get("path", ""), r.get("detail", "")], color)
+            shown, detail = lock.friendly_log(r)
+            add_row(self.ltable, [r.get("time", ""), shown, r.get("path", ""), detail], color)
 
     def closeEvent(self, e):
         if (self.tray and self.tray.active and not self._quitting and

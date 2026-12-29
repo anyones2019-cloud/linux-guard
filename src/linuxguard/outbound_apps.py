@@ -161,7 +161,70 @@ def is_core_or_update(app_id):
     return str(app_id).startswith(("update:", "core:"))
 
 
+def own_program(*values):
+    for v in values:
+        if not v:
+            continue
+        s = str(v).strip().lower()
+        if s.startswith(("flatpak:", "wine:", "steam:")):
+            continue
+        rest = s.split(":", 1)[1] if s.startswith(("app:", "service:", "core:", "update:", "desktop:", "snap:", "appimage:")) else s
+        parts = [s] if not s.startswith("service:") else [s, s.split(":")[-1]]
+        parts.append(rest)
+        for p in parts:
+            b = p.rsplit("/", 1)[-1]
+            if b in ("linux-guard", "linux guard", "linuxguard", "linux-guard.py", "linux-guard.desktop",
+                     "freshclam", "clamav signature updates", "outbound_helper.py", "outbound_helper",
+                     "linux-guard-outbound", "linux-guard-outbound-control.service", "linux-guard-outbound.service"):
+                return True
+            if b.startswith(("linux_guard-", "linux-guard-")) and (b.endswith(".appimage") or "test" in b
+                                                                    or b.endswith(".sh")):
+                if b.startswith("lg-test-game"):
+                    continue
+                return True
+    return False
+
+
+def own_process(p):
+    """Recognise Linux Guard itself and the programs it uses for signature updates."""
+    exe = G.base(p.get("exe") or "")
+    comm = p.get("comm") or ""
+    args = [str(x) for x in (p.get("args") or [])]
+    appimage = G.base((p.get("env") or {}).get("APPIMAGE", ""))
+    names = [exe, comm, G.base(args[0]) if args else ""]
+    # Programs opened from Linux Guard inherit APPIMAGE. Only the AppImage runtime itself counts.
+    if appimage and args and G.base(args[0]) == appimage:
+        names.append(appimage)
+    for n in names:
+        low = n.lower().removesuffix(" (deleted)")
+        if low in ("linux-guard", "freshclam", "linuxguard", "linux-guard.py"):
+            return True
+        if low.endswith(".appimage") and re.match(r"^linux[-_]guard[-_.]", low):
+            return True
+    if "/usr/share/linux-guard/" in exe or "/usr/local/libexec/linux-guard-outbound/" in exe:
+        return True
+    if re.match(r"^(python[0-9.]*|pypy[0-9.]*|bash|sh|dash)$", exe.lower() or (G.base(args[0]).lower() if args else "")):
+        rest = args[1:5]
+        for i, arg in enumerate(rest):
+            b = G.base(arg).lower()
+            if arg == "-m" and i + 1 < len(rest):
+                mod = rest[i + 1]
+                return mod == "linuxguard" or mod.startswith("linuxguard.")
+            if b in ("linux-guard", "linux-guard.py", "outbound_helper.py", "test-outbound-run.sh", "test-outbound-run.py"):
+                return True
+            if re.search(r"/(?:linuxguard)/(?:__main__|cli)\.py$", arg):
+                return True
+            if arg == "-c" and i + 1 < len(rest):
+                code = rest[i + 1]
+                return bool(re.search(r"(?:^|[;\s])(?:from|import)\s+linuxguard(?:[.\s;,]|$)", code))
+            if not arg.startswith("-"):
+                break
+    return False
+
+
 def default_mode(app_id, name="", process=""):
+    if own_program(app_id) or (not app_id and own_program(name, process)):
+        return "granted"
     return "granted" if is_core_or_update(app_id) else "watch"
 
 
@@ -744,6 +807,13 @@ def apply_proton_ag(info):
 
 
 def classify_process(p, catalog, apps=None):
+    if own_process(p):
+        fresh = G.base(p.get("exe") or "") == "freshclam" or p.get("comm") == "freshclam"
+        if fresh:
+            return _result("app:freshclam", "ClamAV signature updates", SERVICES,
+                           "Linux Guard's virus signature updates. Always allowed.", mode="granted")
+        return _result("app:linux-guard", "Linux Guard", NATIVE,
+                       "Linux Guard itself and its updates. Always allowed.", mode="granted")
     info = _classify_labelled_process(p, catalog, apps)
     if _cloud_candidate(info):
         hit = cloud_process(p)
