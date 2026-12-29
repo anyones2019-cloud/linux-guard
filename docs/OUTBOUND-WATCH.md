@@ -36,7 +36,12 @@ Names and icons come from `.desktop` app-menu files, Flatpak or Snap information
 | Category | What appears there |
 |---|---|
 | System updates | rpm-ostree, bootc, DNF, PackageKit, ujust, topgrade, firmware updates (fwupd), Flatpak updates and other package managers. Shown as **Linux system update/upgrade**. Recognised connections to distribution update servers carry the same label. |
-| Games | Games, game launchers and VR programs. |
+| Game launchers | Steam, Heroic, Lutris, the RSI Launcher, the EA app, GOG Galaxy, Bottles, Faugus, itch and other launchers. Their games are listed underneath them. |
+| Games | Games and VR programs. |
+| Game companions & tools | Programs that work alongside games, such as GameGlass Hub, SC Cockpit Suite and LUG Helper. |
+| Steam compatibility tools | ProtonPlus and ProtonUp-Qt, which download Proton/Wine versions for running Windows games. They use Valve's Proton, which is not Proton VPN or Proton Mail. |
+| VR tools | Scripts that start, stop or build VR software, such as Start Pimax VR or Monado-build. Listed under the VR program they belong to. |
+| Cloud storage | MEGA, Dropbox, Nextcloud, ownCloud, Insync, Google Drive, OneDrive, pCloud, Proton Drive, rclone and Syncthing (peer-to-peer sync). Includes KDE's kio-gdrive and GNOME's gvfsd-google. For rclone, the remote type is shown when the command reveals it. |
 | Flatpak apps | Identified by Flatpak app ID, for example `com.brave.Browser`. |
 | Snap apps | Identified by the Snap package name. |
 | AppImages | Shown with the `.AppImage` file name. |
@@ -48,6 +53,10 @@ Names and icons come from `.desktop` app-menu files, Flatpak or Snap information
 | Unknown programs | Connections whose program has already closed or cannot be identified. |
 
 The window groups programs by category. Use the category menu or the search box to filter.
+The lists, the details below them and desktop notifications show each program's own icon, taken from the
+programs installed on this computer: app-menu entries, Flatpak, Snap, AppImage, Steam, Heroic, Lutris and Wine.
+If a program has no icon of its own, Linux Guard uses an icon from your desktop theme or a general category icon.
+Linux Guard does not download icons or include other companies' logos.
 **NEW / never seen before** marks a program connecting out that the watch has not recorded yet.
 Games and Flatpaks that are installed but have not connected are listed without that badge.
 
@@ -56,6 +65,9 @@ linux-guard outbound programs --category browsers
 ```
 
 Use `--search TEXT` to find a name, for example `linux-guard outbound programs --search brave`.
+
+Proton VPN is described as a VPN app from Proton AG; Proton Mail and Proton Bridge are email apps from Proton AG.
+These are separate from Valve's Proton, which runs Windows games.
 
 ## Games
 
@@ -79,6 +91,21 @@ Each game shows its store or source and its current connections. Linux Guard loo
 - Standalone games in `~/Games`, `/opt` and `/usr/games`, AppImages, itch.io-style folders,
   hand-installed games, and games listed in the app menu with a Game category.
 - Windows `.exe` games started directly with Wine or Proton.
+
+### Launchers, companions and VR tools
+
+The Games view also lists launchers, with their games underneath. Several app-menu shortcuts for the same
+launcher or game are shown as one entry. Linux Guard matches them by the command they run, the window class
+they name, or their name.
+
+At the end of the Games view is **Game companions & tools**. GameGlass Hub, SC Cockpit Suite and LUG Helper are
+**Game companion** programs linked to Star Citizen. ProtonPlus and ProtonUp-Qt are **Steam compatibility tools**: they download
+Proton/Wine versions for running Windows games (Valve's Proton, not Proton VPN or Proton Mail).
+VR scripts are labelled **VR tools** and placed under Monado, Pimax or the matching VR program.
+
+Known anti-cheat programs, redistributables (extra software games need), uninstallers and crash reporters
+are not listed as separate games. When a helper is running and Linux Guard knows which game it belongs to,
+its connections are counted as that game's connections.
 
 If a running program connects out and looks like a game that the scan missed, it is added to the list.
 If Linux Guard still misses one, press **Add game…** and choose the game's program file, or run:
@@ -131,6 +158,12 @@ Linux firewall system, and creates only its own table, `inet linux_guard_outboun
 On Fedora Kinoite and Bazzite this needs no additional system packages (rpm-ostree layering) when nftables is
 already present: `/usr/local` is writable there.
 
+The helper uses the `nft` command when it is installed. Bazzite usually does not include that command, so
+Linux Guard then uses the system Python (`/usr/bin/python3`) and its nftables library to apply the same rules.
+Both ways keep the same 15-second expiry, fail-open behaviour and full undo.
+If you installed the root helper with an earlier version of this test branch, turn Outbound Control off and on
+again to install the updated helper.
+
 The helper controls the programs of the user who turned it on. It does not control programs running as root
 or as another user.
 
@@ -139,6 +172,15 @@ To check its state:
 ```bash
 linux-guard outbound control status
 ```
+
+To read Linux Guard's firewall rules, with or without the `nft` command:
+
+```bash
+linux-guard outbound control rules
+```
+
+This only reads the rules. Linux Guard asks for your root password through `pkexec` or `sudo`; running the
+installed `linux-guard` with `sudo` in front also works. Add `--json` for output other programs can read.
 
 ### How blocking works, and its limits
 
@@ -172,6 +214,12 @@ sudo systemctl disable --now linux-guard-outbound-control.service
 
 ```bash
 sudo nft delete table inet linux_guard_outbound
+```
+
+If the `nft` command is not installed, as on a normal Bazzite system, delete the table with this command instead:
+
+```bash
+sudo /usr/bin/python3 -I -c 'import nftables; rc, out, err = nftables.Nftables().cmd("delete table inet linux_guard_outbound"); print(err, end=""); raise SystemExit(0 if rc == 0 else 1)'
 ```
 
 ```bash
@@ -220,7 +268,10 @@ linux-guard outbound on
 ```
 
 It checks every 5 seconds and records the first connection from each program to each destination on this
-computer. It sends a desktop notification for a new destination. Very short connections can start and end
+computer. It announces a destination only the first time that program contacts its organisation or domain.
+For example, several Google addresses appear as one line, **Brave -> Google (1e100.net)**.
+Further addresses of the same organisation are saved quietly in the log.
+Very short connections can start and end
 between two checks and be missed.
 
 ```bash
@@ -234,6 +285,17 @@ linux-guard outbound off
 ```
 
 Turning off the watch keeps its history and does not turn off Outbound Control.
+
+### Fewer pop-ups
+
+- **Web browsers** use the **Browser** profile by default. Brave, Firefox, Chrome, Chromium, Vivaldi,
+  LibreWolf, Edge, Epiphany (GNOME Web), Falkon, Konqueror and other recognised browsers record new
+  destinations without a pop-up. They still warn you about destinations on the telemetry list.
+  Grant and Block work as before.
+- **Private network / VPN tunnel** addresses, including home networks, link-local addresses and
+  Proton VPN's **10.2.0.1**, are recorded without a pop-up.
+- Each program sends at most **one notification per minute**. Further new destinations are combined into
+  a summary such as **curl contacted 3 new companies**, sent after the minute has passed.
 
 ### What a notification tells you
 
@@ -258,14 +320,28 @@ On desktops that support notification buttons, such as KDE Plasma, the notificat
 
 Grant, Block and Keep watching use the same settings as the Outbound Watch tab, including the master password,
 the helper's checks and the warning before blocking a system update or core service.
-A summary notification about several extra connections offers only **Details**.
+Clicking the notification itself, or **Details**, opens the Outbound Watch tab at that program and destination.
+A summary notification about several connections offers only **Details**, which opens the same tab.
+
+Normal notifications stay on screen for **15 seconds**. Change this in **Settings & help > Notifications**.
+Telemetry warnings are urgent and stay until you dismiss them. Notifications also remain in KDE's
+notification history. The **Recent alerts** tab in Outbound Watch keeps the last 50 notifications with
+their times. The same list is available in a terminal:
 On desktops without notification buttons, the same text is shown without buttons.
+
+~~~bash
+linux-guard outbound report --recent
+~~~
 
 ### Allow-list and telemetry list
 
 The allow-list contains known, expected pairs of program and destination, such as Steam with Steam's servers,
 Brave updates, Flatpak downloads and distribution update servers. These are recorded without a notification.
 It only quietens notifications; it does not let a blocked program connect.
+
+MEGA cloud storage's connections to MEGA's own domains (mega.nz, mega.co.nz and mega.io, and their subdomains)
+are on the allow-list. Linux Guard adds these entries once to an allow-list saved by an earlier version, keeping
+your own entries. If you remove the new entries afterwards, they are not added again.
 
 See both lists with:
 
@@ -296,8 +372,13 @@ The lookup shows the reverse DNS name, the owner or organisation, the **ASN** (A
 number of the internet network that carries the address), the country if the registry provides it, and whether
 the destination is on the telemetry list. It uses public **RDAP** registration data and needs no account or key.
 If RDAP does not give an ASN, Linux Guard asks the public RIPEstat service and says so.
+If the RDAP record gives a country, Linux Guard shows that country. If it does not, Linux Guard asks RIPEstat's
+public geolocation service (MaxMind GeoLite), also without a key, and labels the answer **approximate (RIPEstat)**.
+When a CloudFront reverse DNS name contains a well-known airport code, such as lhr82 for London,
+Linux Guard also shows a separate **Server location hint**, for example **London (from hostname)**.
+This hint comes only from the name and may differ from the approximate country.
 The address you look up is sent to those services. Local and private addresses are not sent. The watch, the details pane and the report also look up public IP addresses that have no host name,
-using RDAP, and save the answer for seven days. These automatic lookups send the destination address,
+using RDAP and, if needed, RIPEstat, and save the answer for seven days. These automatic lookups send the destination address,
 not the name of the program. To stop automatic lookups, create an empty file
 `~/.config/linux-guard/outbound-no-lookup`; looking up an address yourself still works.
 `outbound watch --no-dns` and `outbound report --no-dns` also skip automatic lookups for that run.
@@ -320,9 +401,12 @@ On Fedora and Bazzite, this is usually the same password you use for sudo.
 | `~/.local/share/linux-guard/state/outbound-seen.json` | Destinations already seen |
 | `~/.local/share/linux-guard/state/outbound-programs.json` | Programs already seen |
 | `~/.local/share/linux-guard/state/outbound-lookup-cache.json` | Saved owners and countries of destination addresses |
+| `~/.local/share/linux-guard/state/outbound-alerts.json` | The last 50 notifications |
+| `~/.local/share/linux-guard/state/outbound-notifications.json` | Notification timing and summaries waiting to be sent |
 | `~/.config/linux-guard/outbound-watch.json` | Whether the background watch was turned on or off; kept across upgrades |
 | `~/.config/linux-guard/outbound-policy.json` | Your mode for each program |
 | `~/.config/linux-guard/outbound-games.json` | Games you added yourself |
+| `~/.config/linux-guard/outbound-id-aliases.json` | Old and new IDs for programs whose saved choice was moved after shortcuts were merged or renamed |
 | `~/.config/linux-guard/outbound-allow.txt` | Allow-list |
 | `~/.config/linux-guard/outbound-telemetry.txt` | Telemetry list |
 

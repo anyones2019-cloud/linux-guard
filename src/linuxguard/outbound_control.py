@@ -30,9 +30,29 @@ def load_policy():
         raise RuntimeError(f"cannot read {policy_file()}: {e}")
     if not isinstance(data, dict) or not isinstance(data.get("programs"), dict):
         raise RuntimeError(f"{policy_file()} is damaged; fix or remove that file")
-    return {"default": "watch",
-            "programs": {k: v for k, v in data["programs"].items()
-                         if isinstance(k, str) and v in ("granted", "blocked", "watch")}}
+    programs = {k: v for k, v in data["programs"].items()
+                if isinstance(k, str) and v in ("granted", "blocked", "watch")}
+    if any(k.startswith("desktop:") for k in programs):
+        from . import outbound
+        aliases = outbound.saved_aliases()
+        for old in list(programs):
+            if old not in aliases:
+                continue
+            new = aliases[old]
+            seen = {old}
+            while new in aliases and new not in seen:
+                seen.add(new)
+                new = aliases[new]
+            if new == old:
+                continue
+            mode = programs.pop(old)
+            # A direct rename keeps its setting. When a duplicate shortcut is merged, preserve a block;
+            # do not extend a shortcut's permission to a whole launcher.
+            from .outbound_games import desktop_id
+            renamed = old.startswith("desktop:") and new == desktop_id(old.split(":", 1)[1])
+            if mode == "blocked" or (renamed and new not in programs):
+                programs[new] = mode
+    return {"default": "watch", "programs": programs}
 
 
 def mode_for(policy, key, name="", process=""):
@@ -107,9 +127,33 @@ def _catalog_data(refresh=True):
     return [dict(g) for g in list(cat.games.values())]
 
 
+def _nft_shell(op):
+    from . import outbound_helper
+    return " ".join(shlex.quote(x) for x in outbound_helper.nft_lib_args(op))
+
+
+def rules_script():
+    return _nft_shell("list") + chr(10)
+
+
+def show_rules(gui=False):
+    from . import firewall, outbound_helper
+    if os.geteuid() == 0:
+        r = outbound_helper.run_nft_lib("list")
+        return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout))
+    return firewall.run_as_root(rules_script(), gui=gui,
+                                prompt="Enter your root password to view Linux Guard's outbound firewall rules")
+
+
 def manual_disable_commands():
+    from . import outbound_helper
+    delete = f"sudo nft delete table inet {TABLE}"
+    if not outbound_helper.nft_bin():
+        code = ('import nftables; rc, out, err = nftables.Nftables().cmd("delete table inet ' + TABLE +
+                '"); print(err, end=""); raise SystemExit(0 if rc == 0 else 1)')
+        delete = "sudo /usr/bin/python3 -I -c " + shlex.quote(code)
     return [f"sudo systemctl disable --now {UNIT}",
-            f"sudo nft delete table inet {TABLE}",
+            delete,
             f"sudo rm -f {UNIT_FILE}",
             f"sudo rm -rf {INSTALL} {STATE}",
             "sudo systemctl daemon-reload"]
@@ -117,6 +161,14 @@ def manual_disable_commands():
 
 def unit_text(uid, home, nft="/usr/sbin/nft"):
     h = str(home).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    stop = f"{nft} delete table inet {TABLE}"
+    if not nft:
+        # Self-contained cleanup: also works after the helper has removed its own files.
+        from . import outbound_helper
+        encoded = base64.b64encode(outbound_helper.NFT_ROOT_CODE.encode()).decode()
+        q = chr(34)
+        stop = ("/usr/bin/python3 -I -c " + q +
+                f"import base64,sys; sys.argv=['linux-guard','delete']; exec(base64.b64decode('{encoded}'))" + q)
     return f"""[Unit]
 Description=Linux Guard - outbound control for programs you chose to block
 After=network-pre.target
@@ -124,7 +176,7 @@ After=network-pre.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 -I {INSTALL}/outbound_helper.py --uid {int(uid)} --home "{h}"
-ExecStopPost=-{nft} delete table inet {TABLE}
+ExecStopPost=-{stop}
 Restart=no
 TimeoutStopSec=5
 UMask=0077
@@ -140,7 +192,7 @@ def install_script(policy, catalog, uid=None, home=None):
     from . import outbound_helper
     uid = os.getuid() if uid is None else int(uid)
     home = str(home or pwd.getpwuid(uid).pw_dir)
-    nft = outbound_helper.nft_bin() or "/usr/sbin/nft"
+    nft = outbound_helper.nft_bin()
     here = Path(__file__).resolve().parent
     files = {
         str(INSTALL / "outbound_games.py"): (here / "outbound_games.py").read_bytes(),
@@ -151,12 +203,14 @@ def install_script(policy, catalog, uid=None, home=None):
         str(STATE / "owner.json"): json.dumps({"uid": uid}).encode(),
     }
     q = shlex.quote
-    n = q(nft)
+    n = q(nft) if nft else ""
     owner = q(str(STATE / "owner.json"))
     L = ["#!/bin/bash", "# Linux Guard Outbound Control - install the helper", "set -u",
          "fail() { echo \"$*\"; exit 1; }",
-         f"[ -x {n} ] || fail 'nftables (nft) was not found. Outbound Control needs nft; nothing was installed.'",
          "[ -x /usr/bin/python3 ] || fail 'The system Python 3 (/usr/bin/python3) was not found; nothing was installed.'",
+         (f"[ -x {n} ] || fail 'nftables (nft) was not found. Outbound Control needs nft; nothing was installed.'"
+          if nft else
+          f"{_nft_shell('probe')} || fail 'Neither nft nor the system Python nftables bindings were found; nothing was installed.'"),
          f"if [ -f {owner} ]; then",
          f"  /usr/bin/python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get(\"uid\") == {uid} else 1)' "
          f"{owner} || fail 'Outbound Control is already installed for another user.'",
@@ -179,7 +233,8 @@ def install_script(policy, catalog, uid=None, home=None):
           "systemctl daemon-reload || fail 'systemctl daemon-reload failed.'",
           f"if ! systemctl enable --now {UNIT}; then",
           f"  systemctl disable --now {UNIT} >/dev/null 2>&1 || true",
-          f"  {n} delete table inet {TABLE} >/dev/null 2>&1 || true",
+          (f"  {n} delete table inet {TABLE} >/dev/null 2>&1 || true" if nft else
+           f"  {_nft_shell('delete')} || true"),
           f"  rm -rf {q(str(INSTALL))} {q(str(STATE))}",
           f"  rm -f {q(str(UNIT_FILE))}",
           "  systemctl daemon-reload",
@@ -192,12 +247,14 @@ def install_script(policy, catalog, uid=None, home=None):
 def remove_script():
     from . import outbound_helper
     q = shlex.quote
-    n = q(outbound_helper.nft_bin() or "/usr/sbin/nft")
+    nft = outbound_helper.nft_bin()
+    n = q(nft or "/usr/sbin/nft")
     return "\n".join([
         "#!/bin/bash", "# Linux Guard Outbound Control - remove the helper and its rules", "set -u", "ERR=0",
         f"systemctl disable --now {UNIT} >/dev/null 2>&1 || true",
-        f"if {n} delete table inet {TABLE} 2>/dev/null; then :; fi",
-        f"if command -v {n} >/dev/null 2>&1 && {n} list table inet {TABLE} >/dev/null 2>&1; then ERR=1; fi",
+        *((f"if {n} delete table inet {TABLE} 2>/dev/null; then :; fi",
+            f"if command -v {n} >/dev/null 2>&1 && {n} list table inet {TABLE} >/dev/null 2>&1; then ERR=1; fi")
+           if nft else (f"{_nft_shell('delete')} || ERR=1",)),
         f"rm -f {q(str(UNIT_FILE))} || ERR=1",
         f"rm -rf {q(str(INSTALL))} {q(str(STATE))} || ERR=1",
         "systemctl daemon-reload || ERR=1",
@@ -208,8 +265,9 @@ def enable(gui=False):
     from . import firewall, outbound_helper
     if os.geteuid() == 0:
         raise RuntimeError("turn Outbound Control on as your normal user, without sudo; Linux Guard asks for the password itself")
-    if not outbound_helper.nft_bin():
-        raise RuntimeError("nftables (nft) was not found. Outbound monitoring still works without it.")
+    if not outbound_helper.nft_available():
+        raise RuntimeError("Neither the nft command nor the system Python's nftables bindings were found. "
+                           "Outbound monitoring still works without them.")
     if not shutil.which("systemctl"):
         raise RuntimeError("Outbound Control needs systemd.")
     script = install_script(load_policy(), _catalog_data())
@@ -253,9 +311,12 @@ def resolve_program(text):
     if not text:
         raise RuntimeError("give a program or game name")
     cat = outbound.get_catalog()
+    aliases = getattr(cat, "aliases", {}) or {}
+    if text in aliases and aliases[text] in cat.games:
+        text = aliases[text]
     choices = {g["id"]: [g["name"]] for g in list(cat.games.values())}
     for key, v in outbound.load_inventory().items():
-        if isinstance(v, dict):
+        if isinstance(v, dict) and not (key in aliases and aliases[key] in cat.games):
             choices.setdefault(key, []).append(str(v.get("name", "")))
     for c in outbound.collect(catalog=cat):
         choices.setdefault(c.app_id, []).extend([c.program, c.process])

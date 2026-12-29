@@ -479,6 +479,11 @@ class Main(QMainWindow):
         threading.Thread(target=run, daemon=True).start()      # daemon: never holds the program back at exit
 
     def _on_instance_cmd(self, cmd):
+        if cmd.startswith("alert:"):
+            self.tabs.setCurrentWidget(self.outbound_panel)
+            self.outbound_panel.open_alert(cmd[6:])
+            self._on_instance_cmd("show")
+            return
         if cmd == "show":
             if self.tray:
                 self.tray.open_window()
@@ -971,6 +976,22 @@ class Main(QMainWindow):
         p_about.addWidget(self.donate_row)
         p_about.addStretch(1)
 
+        p_notify = page("Notifications")
+        nf = QFormLayout()
+        self.s_outbound_notify = QSpinBox()
+        self.s_outbound_notify.setRange(0, 300)
+        self.s_outbound_notify.setSuffix(" seconds")
+        self.s_outbound_notify.setSpecialValueText("Until I dismiss it")
+        self.s_outbound_notify.setValue(int(cfg.get("outbound_notification_seconds", 15)))
+        nf.addRow("Show Outbound Watch notifications for:", self.s_outbound_notify)
+        p_notify.addLayout(nf)
+        note = QLabel("Normal notifications stay for 15 seconds unless you change this. "
+                      "Telemetry warnings always stay until you dismiss them. "
+                      "Missed notifications are listed under Outbound Watch > Recent alerts.")
+        note.setWordWrap(True)
+        p_notify.addWidget(note)
+        p_notify.addStretch(1)
+
         b = QPushButton("Save settings")
         b.clicked.connect(self.on_save_settings)
         r = QHBoxLayout()
@@ -1453,6 +1474,8 @@ class Main(QMainWindow):
     def settings_from_widgets(self, cfg):
         """The settings as shown in the Settings tab (applied to a copy of cfg)."""
         new = dict(cfg)
+        if hasattr(self, "s_outbound_notify"):
+            new["outbound_notification_seconds"] = int(self.s_outbound_notify.value())
         new["auto_delete_days"] = int(self.s_delete.currentData())
         y = self.s_yara.currentData()
         new["use_yara"] = y != "off"
@@ -1973,8 +1996,17 @@ def _serve_instance(w):
             try:
                 c, _ = srv.accept()
                 c.settimeout(1)
-                data = c.recv(16)
-                c.close()
+                data = b""
+                try:
+                    while b"\n" not in data and len(data) < 128:
+                        chunk = c.recv(128 - len(data))
+                        if not chunk:
+                            break
+                        data += chunk
+                except socket.timeout:
+                    pass
+                finally:
+                    c.close()
             except OSError:
                 return
             w.instance_cmd.emit(data.decode("ascii", "ignore").strip())
@@ -1983,10 +2015,15 @@ def _serve_instance(w):
     return srv
 
 
-def main(tray_only=False):
+def main(tray_only=False, alert_id=None):
     setup_qt_env()
     app = make_app()
-    if _already_running(b"tray\n" if tray_only else b"show\n"):
+    import re
+    if alert_id and not re.fullmatch(r"[0-9a-f]{32}", str(alert_id)):
+        alert_id = None
+    command = ("alert:" + alert_id + "\n").encode("ascii") if alert_id else (
+        b"tray\n" if tray_only else b"show\n")
+    if _already_running(command):
         return 0                                       # the running one shows its window; nothing else to do
     apply_palette(app)
     try:                                               # follow a dark/light switch while the window is open
@@ -2010,4 +2047,7 @@ def main(tray_only=False):
     w._instance_server = _serve_instance(w)
     if not tray_only:
         w.show()
+    if alert_id:
+        w.tabs.setCurrentWidget(w.outbound_panel)
+        w.outbound_panel.open_alert(alert_id)
     return app.exec()

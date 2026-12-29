@@ -76,6 +76,40 @@ def _entity_name(e):
     return outbound.clean(vals.get("fn") or vals.get("org") or "")
 
 
+def _registrant_country(data):
+    """ARIN and some other registries put the country in the owner's address card."""
+    entities = list(_entities(data.get("entities")))
+    for e in entities:
+        if "registrant" not in (e.get("roles") or []):
+            continue
+        vcard = e.get("vcardArray")
+        if not isinstance(vcard, list) or len(vcard) < 2 or not isinstance(vcard[1], list):
+            continue
+        for item in vcard[1]:
+            if not isinstance(item, list) or len(item) < 4 or item[0] != "adr":
+                continue
+            params = item[1] if isinstance(item[1], dict) else {}
+            value = item[3]
+            if isinstance(value, list) and len(value) >= 7:
+                country = value[6]
+                if isinstance(country, list):
+                    country = " ".join(str(x) for x in country if x)
+                if isinstance(country, str) and country.strip():
+                    return country.strip()
+            cc = params.get("cc")
+            if isinstance(cc, str) and re.fullmatch(r"[A-Za-z]{2}", cc.strip()):
+                return cc.strip().upper()
+            label = params.get("label")
+            if isinstance(label, str):
+                parts = [x.strip() for x in label.replace("\\n", "\n").splitlines() if x.strip()]
+                # Only the last of several address lines is the country.
+                if len(parts) >= 2:
+                    last = parts[-1].rsplit(",", 1)[-1].strip()
+                    if last and not any(ch.isdigit() for ch in last):
+                        return last
+    return ""
+
+
 def parse_rdap(data):
     data = data if isinstance(data, dict) else {}
     orgs = []
@@ -113,12 +147,74 @@ def parse_rdap(data):
             descriptions.append(line)
             for m in re.finditer(r"\b(?:AS|ASN)\s*[:#]?\s*(\d{1,10})\b", line):
                 add(m.group(1))
-    country = data.get("country") or ""
+    country = data.get("country") or _registrant_country(data)
     return {"network": outbound.clean(data.get("name") or ""),
             "organisations": orgs, "asns": asns,
             "country": outbound.clean(country),
             "range": (f"{data.get('startAddress')} - {data.get('endAddress')}"
                       if data.get("startAddress") and data.get("endAddress") else "")}
+
+
+# Amazon CloudFront reverse DNS puts the edge location after the server name:
+# server-13-224-77-62.man50.r.cloudfront.net -> Manchester (AWS re:Post).
+# Only a small set of well-known airport codes; unknown codes produce no hint.
+CLOUDFRONT_LOCATIONS = {
+    "lhr": "London", "man": "Manchester", "dub": "Dublin", "cdg": "Paris",
+    "fra": "Frankfurt", "ams": "Amsterdam", "mad": "Madrid", "mxp": "Milan",
+    "arn": "Stockholm", "zrh": "Zurich", "waw": "Warsaw", "cph": "Copenhagen",
+    "iad": "Ashburn", "jfk": "New York", "ord": "Chicago", "atl": "Atlanta",
+    "dfw": "Dallas", "mia": "Miami", "sfo": "San Francisco", "sea": "Seattle",
+    "lax": "Los Angeles", "yyz": "Toronto", "gru": "Sao Paulo",
+    "nrt": "Tokyo", "icn": "Seoul", "sin": "Singapore", "bom": "Mumbai",
+    "syd": "Sydney", "jnb": "Johannesburg",
+}
+
+
+def location_hint(*hostnames):
+    for h in hostnames:
+        if not isinstance(h, str):
+            continue
+        m = re.fullmatch(r"server-[0-9a-f-]+\.([a-z]{3})[0-9]{1,3}\.r\.cloudfront\.net\.?",
+                         h.strip().lower())
+        if m and m.group(1) in CLOUDFRONT_LOCATIONS:
+            return f"Server location hint: {CLOUDFRONT_LOCATIONS[m.group(1)]} (from hostname)"
+    return ""
+
+
+def ripestat_country(ip, get=fetch):
+    """Approximate country from RIPEstat's public MaxMind GeoLite data. No key needed."""
+    try:
+        a = ipaddress.ip_address(str(ip))
+        if not a.is_global:
+            return ""
+        d = get("https://stat.ripe.net/data/maxmind-geo-lite/data.json?resource=" +
+                urllib.parse.quote(str(a), safe=""))
+        data = d.get("data") if isinstance(d, dict) else None
+        if not isinstance(data, dict) or d.get("status", "ok") != "ok":
+            return ""
+        countries = set()
+        for resource in data.get("located_resources") or []:
+            if not isinstance(resource, dict):
+                continue
+            for loc in resource.get("locations") or []:
+                if not isinstance(loc, dict):
+                    continue
+                code = loc.get("country")
+                if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{2}", code.strip()):
+                    countries.add(code.strip().upper())
+        # A single IP should have one answer; do not choose between conflicting countries.
+        return next(iter(countries)) if len(countries) == 1 else ""
+    except (OSError, ValueError, TypeError, AttributeError, urllib.error.URLError):
+        return ""
+
+
+def add_country_fallback(entry, ip, get=fetch):
+    if not entry.get("country"):
+        country = ripestat_country(ip, get)
+        if country:
+            entry["country"] = country
+            entry["country_source"] = "RIPEstat"
+    return entry
 
 
 def rdap_url(ip, get=fetch):
@@ -191,6 +287,7 @@ def lookup(target, get=fetch, dns=True):
                 entry["asn_source"] = "RDAP"
         except (OSError, ValueError, urllib.error.URLError) as e:
             entry["error"] = f"RDAP lookup failed: {outbound.clean(e)}"
+        add_country_fallback(entry, ip, get)
         if not entry["asns"]:
             # Many IP registration records do not contain the routing number. RIPEstat is public too.
             try:
@@ -220,15 +317,19 @@ def lines(r):
     for a in r["addresses"]:
         out += [f"  Address:        {a['ip']}",
                 f"  Reverse DNS:    {a['reverse_dns'] or 'not available'}"]
+        hint = location_hint(a.get("reverse_dns"))
+        if hint:
+            out.append("  " + hint)
         if a.get("error"):
             out.append("  " + a["error"])
-        if not a.get("error") or a.get("asns"):
+        if not a.get("error") or a.get("asns") or a.get("country"):
             out += [f"  Owner:          {', '.join(a['organisations']) or a['network'] or 'not given by RDAP'}",
                     f"  Network:        {a['network'] or 'not given'}" + (f" ({a['range']})" if a["range"] else ""),
                     f"  ASN:            {', '.join(a['asns']) or 'not available'}" +
                     (f" ({a['asn_name']})" if a.get("asn_name") else "") +
                     (f" - {a['asn_source']}" if a.get("asn_source") else ""),
-                    f"  Country:        {a['country'] or 'not given by RDAP'}"]
+                    f"  Country:        {a['country'] or 'not given by RDAP'}" +
+                    (" - approximate (RIPEstat)" if a.get("country") and a.get("country_source") == "RIPEstat" else "")]
     if r["telemetry"]:
         for t in r["telemetry"]:
             out.append(f"  ** WARNING: on the telemetry list: {t['host']} ({t['description']}) **")

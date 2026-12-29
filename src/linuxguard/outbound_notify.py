@@ -318,13 +318,25 @@ class Notifier:
             caps = []
         actions = []
         if "actions" in caps:
-            actions = ["details", "Details", "grant", "Grant", "block", "Block", "watch", "Keep watching"]
+            actions = ["default", "Open Outbound Watch",
+                       "details", "Details", "grant", "Grant", "block", "Block", "watch", "Keep watching"]
             if isinstance(event, dict) and "group_events" in event:
-                actions = ["details", "Details"]       # several programs: do not change them all with one click
+                actions = ["default", "Open Outbound Watch", "details", "Details"]       # several programs: do not change them all with one click
+        from . import outbound_icons
+        icon = outbound_icons.for_event(event)
+        from . import outbound_alerts
+        events = []
+        if isinstance(event, dict):
+            events = event.get("group_events") if isinstance(event.get("group_events"), list) else [event]
+        if urgency == "critical" or any(isinstance(e, dict) and e.get("level") == "telemetry" for e in events):
+            urgency = "critical"
         hints = [("desktop-entry", ("s", common.APP_ID)),
-                 ("urgency", ("y", 2 if urgency == "critical" else 1))]
+                 ("urgency", ("y", 2 if urgency == "critical" else 1)),
+                 ("transient", ("b", False))]       # keep in the desktop's notification history
+        if os.path.isabs(icon):
+            hints.append(("image-path", ("s", icon)))
         nid = bus.call(IFACE, PATH, IFACE, "Notify", "susssasa{sv}i",
-                       [common.APP_NAME, 0, common.app_icon(), title, body, actions, hints, -1])[0]
+                       [common.APP_NAME, 0, icon, title, body, actions, hints, outbound_alerts.timeout_ms(urgency)])[0]
         with self.lock:
             self.items[nid] = event
             while len(self.items) > 100:
@@ -353,6 +365,8 @@ class Notifier:
             with self.lock:
                 event = self.items.pop(nid, None)
             action = values[1]
+            if action == "default":
+                action = "details"
             if event is not None and action in ("details", "grant", "block", "watch"):
                 threading.Thread(target=self.handler, args=(action, event), daemon=True).start()
         # Keep items when a notification closes: some desktops still offer its buttons in notification history.

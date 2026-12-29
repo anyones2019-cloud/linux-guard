@@ -171,14 +171,16 @@ nothing waits. Turn it off with `linux-guard settings update-check off` (or in S
 ## Outbound Watch and Outbound Control
 
 Open the **Outbound Watch** tab or run `linux-guard outbound list` to see which programs connect to other
-computers. **All programs** explains and groups every program by category; **Games** shows games, launchers
-and VR programs. Viewing and watching need no administrator rights.
+computers. **All programs** explains and groups every program by category; **Games** shows games under their launchers,
+as well as game companions, game tools and VR programs. Viewing and watching need no administrator rights.
 
 - Each program and game can be **Granted**, **Blocked** or **Auto / watch** (the default for new programs).
   System updates and core services are Granted by default.
 - **Always ask** is planned for a later version. For interactive questions, use OpenSnitch.
 - Blocking is optional: `linux-guard outbound control on`. Turn it off and remove all its rules with
   `linux-guard outbound control off`. If the helper stops, connections work normally.
+  On Bazzite, where the `nft` command is usually missing, Linux Guard uses the system Python's nftables library.
+  See the rules with `linux-guard outbound control rules`.
 - The monitor-only background watch turns on automatically when Linux Guard is installed, when the AppImage
   is opened for the first time, and once after upgrading from 1.1.0. Turn it off or on at the top of the
   **Outbound Watch** tab or with `linux-guard outbound off` / `linux-guard outbound on`.
@@ -188,6 +190,7 @@ and VR programs. Viewing and watching need no administrator rights.
   program is connecting and where. On KDE and other desktops with notification buttons, you can choose
   **Details**, **Grant**, **Block** or **Keep watching**. For destinations without a host name, Linux Guard
   looks up the owner and country in public registries; see the guide to turn those automatic lookups off.
+  New destinations are grouped by organisation or domain, and browsers only notify about telemetry.
 
 Read the [Outbound Watch guide](docs/OUTBOUND-WATCH.md) and the
 [Bazzite test plan](docs/OUTBOUND-WATCH-BAZZITE-TEST.md).

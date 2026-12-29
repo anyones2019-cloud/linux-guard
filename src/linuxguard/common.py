@@ -52,10 +52,11 @@ DEFAULTS = {
     "update_check": True,         # about once a day, ask GitHub if a newer Linux Guard is out (never installs by itself)
     "tray_minimize": True,        # closing the window keeps Linux Guard in the system tray (when there is a tray)
     "tray_autostart": True,       # start the tray icon at login (XDG autostart entry, added by install)
+    "outbound_notification_seconds": 15,  # 0 = stay until dismissed
     "appearance": "system",       # window colours: system (follow the desktop) | light | dark
     "accent": "system",           # accent colour: system (desktop's) | blue, teal, ... | neon-pink, neon-cyan | #rrggbb
 }                                # (scan_exclude only applies to the 'full' scan of your home folder)
-INT_KEYS = {"auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
+INT_KEYS = {"outbound_notification_seconds": (0, 300), "auto_delete_days": (-1, 3650), "max_file_mb": (1, 100000), "update_interval_min": (1, 10080)}
 BOOL_KEYS = ("use_yara", "steam_lan", "update_before_scan", "media_usb", "media_optical", "offer_master_password",
              "update_check", "tray_minimize", "tray_autostart")
 SCHEDULES = ("off", "daily", "weekly", "monthly", "yearly")
@@ -288,26 +289,34 @@ def app_icon(size=256):
     return APP_ID
 
 
-def notify(title, body, urgency="normal"):
+def notify(title, body, urgency="normal", icon=None, timeout=None):
     """Desktop notification with the Linux Guard penguin icon and the app name 'Linux Guard'. Never raises."""
-    icon = app_icon()
+    icon = icon or app_icon()
+    expire = -1 if timeout is None else int(timeout)
     try:
         if shutil.which("notify-send"):
-            subprocess.run(["notify-send", "-a", APP_NAME, "-i", icon, "-h", f"string:desktop-entry:{APP_ID}",
+            subprocess.run(["notify-send", *([] if timeout is None else
+                             ["-t", str(expire), "-h", "boolean:transient:false"]),
+                            "-a", APP_NAME, "-i", icon, "-h", f"string:desktop-entry:{APP_ID}",
                             "-u", urgency, title, body], timeout=10, capture_output=True)
             return True
         hints = f"{{'desktop-entry': <'{APP_ID}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}"
+        if timeout is not None:
+            hints = hints[:-1] + ", 'transient': <false>}"
         if shutil.which("gdbus"):
             subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                             "--object-path", "/org/freedesktop/Notifications",
                             "--method", "org.freedesktop.Notifications.Notify", APP_NAME, "0",
-                            icon, title, body, "[]", hints, "-1"], timeout=10, capture_output=True)
+                            icon, title, body, "[]", hints, str(expire)], timeout=10, capture_output=True)
             return True
         if shutil.which("busctl"):
             subprocess.run(["busctl", "--user", "call", "org.freedesktop.Notifications",
                             "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
                             "susssasa{sv}i", APP_NAME, "0", icon, title, body, "0",
-                            "1", "desktop-entry", "s", APP_ID, "-1"],
+                            *(["3", "desktop-entry", "s", APP_ID, "urgency", "y",
+                                  "2" if urgency == "critical" else "1", "transient", "b", "false", str(expire)]
+                                 if timeout is not None else
+                                 ["1", "desktop-entry", "s", APP_ID, "-1"])],
                            timeout=10, capture_output=True)
             return True
     except Exception:

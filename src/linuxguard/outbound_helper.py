@@ -35,6 +35,121 @@ MODES = ("granted", "blocked", "watch")
 SAFE_CG = re.compile(r"^[A-Za-z0-9_@.:/+\-]+$")
 
 
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+# Self-contained, so root cleanup and rule viewing do not depend on the AppImage or on leftover helper files.
+NFT_ROOT_CODE = r"""
+import json, os, subprocess, sys
+TABLE = "linux_guard_outbound"
+
+def binary():
+    for p in ("/usr/sbin/nft", "/usr/bin/nft", "/sbin/nft", "/bin/nft"):
+        if os.path.exists(p):
+            return p
+    return None
+
+def bindings():
+    try:
+        import nftables
+        return nftables.Nftables()
+    except (ImportError, OSError, AttributeError):
+        return None
+
+def main():
+    op = sys.argv[1]
+    if op == "probe":
+        return 0 if bindings() is not None else 1
+    n = None
+    force_lib = op.startswith("lib-")
+    if force_lib:
+        op = op[4:]
+    nft = None if force_lib else binary()
+    if op == "list":
+        n = bindings()
+        if n is None and not nft:
+            print("Neither the nft command nor the Python nftables bindings were found.", file=sys.stderr)
+            return 1
+    elif not nft:
+        n = bindings()
+        if n is None:
+            print("Neither the nft command nor the Python nftables bindings were found.", file=sys.stderr)
+            return 1
+
+    def run(text):
+        if n is not None:
+            return n.cmd(text)
+        r = subprocess.run([nft, "-f", "-"], input=text, capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout, r.stderr
+
+    if op == "apply":
+        rc, out, err = run(sys.stdin.read())
+        if rc:
+            print((err or out or "nftables failed").strip(), file=sys.stderr)
+            return 1
+        return 0
+
+    if n is not None:
+        rc, data, err = n.json_cmd({"nftables": [{"list": {"tables": None}}]})
+        if rc:
+            print((err or "could not list nftables tables").strip(), file=sys.stderr)
+            return 1
+        found = isinstance(data, dict) and any(
+            isinstance(x, dict) and x.get("table", {}).get("family") == "inet" and
+            x.get("table", {}).get("name") == TABLE for x in data.get("nftables", []))
+    else:
+        rc, data, err = run("list tables\n")
+        if rc:
+            print((err or "could not list nftables tables").strip(), file=sys.stderr)
+            return 1
+        found = ("table inet " + TABLE) in [x.strip() for x in data.splitlines()]
+
+    if not found:
+        if op == "list":
+            print("The table inet " + TABLE + " does not exist. Outbound Control has no firewall rules active.")
+        return 0
+    if op == "delete":
+        rc, out, err = run("delete table inet " + TABLE + "\n")
+    elif op == "list":
+        rc, out, err = run("list table inet " + TABLE + "\n")
+    else:
+        print("unknown operation", file=sys.stderr)
+        return 2
+    if rc:
+        print((err or out or "nftables failed").strip(), file=sys.stderr)
+        return 1
+    if op == "list":
+        sys.stdout.write(out)
+    return 0
+
+sys.exit(main())
+"""
+
+
+def nft_lib_args(op):
+    env = "/usr/bin/env" if os.path.exists("/usr/bin/env") else "/bin/env"
+    return [env, "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", SYSTEM_PYTHON, "-I", "-c", NFT_ROOT_CODE, op]
+
+
+def run_nft_lib(op, script=None):
+    code_args = nft_lib_args(op)
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+    return subprocess.run(code_args, input=script if script is not None else "", capture_output=True,
+                          text=True, timeout=10, env=env)
+
+
+def nft_lib_available():
+    if not os.path.exists(SYSTEM_PYTHON):
+        return False
+    try:
+        return run_nft_lib("probe").returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def nft_available():
+    return bool(nft_bin()) or nft_lib_available()
+
+
 def nft_bin():
     for p in ("/usr/sbin/nft", "/usr/bin/nft", "/sbin/nft", "/bin/nft"):
         if os.path.exists(p):
@@ -273,7 +388,10 @@ def ruleset(uid, plan):
 def run_nft(script=None, delete=False):
     nft = nft_bin()
     if not nft:
-        raise RuntimeError("nft (nftables) is not installed")
+        r = run_nft_lib("lib-delete" if delete else "lib-apply", None if delete else script)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "nftables failed").strip())
+        return
     if delete:
         r = subprocess.run([nft, "list", "table", "inet", TABLE], capture_output=True, text=True, timeout=10)
         if r.returncode != 0:

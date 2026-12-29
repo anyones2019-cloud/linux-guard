@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Command line for Outbound Watch and Outbound Control."""
-import json, os, sys
+import json, os, subprocess, sys
 
 from . import outbound, outbound_apps, outbound_control as control
 
@@ -17,6 +17,7 @@ def add_parser(sub):
     p.add_argument("--include-local", action="store_true",
                    help="also show connections within this computer (127.0.0.1, ::1)")
     p.add_argument("--json", action="store_true", help="print machine-readable output")
+    p.add_argument("--recent", action="store_true", help="report: show the last 50 notifications")
     p.add_argument("--interval", type=float, default=5.0, help="watch: seconds between checks (default 5)")
     p.add_argument("--count", type=int, default=0, help="watch: stop after this many checks")
     p.add_argument("--category", help="filter by category, for example games, browsers, containers")
@@ -50,43 +51,112 @@ def _need(args, n, usage):
         raise RuntimeError("use: linux-guard outbound " + usage)
 
 
+def hierarchy(rows, ident, parent, is_parent, is_child):
+    """Return (row, nested) pairs, placing each child directly after its parent."""
+    by_id = {ident(r): r for r in rows}
+    children, roots = {}, []
+    for r in rows:
+        p = by_id.get(parent(r))
+        if p is not None and p is not r and is_parent(p) and is_child(r):
+            children.setdefault(ident(p), []).append(r)
+        else:
+            roots.append(r)
+    out = []
+    for r in roots:
+        out.append((r, False))
+        out.extend((c, True) for c in children.get(ident(r), []))
+    return out
+
+
 def games_lines(rows, cat):
-    from .outbound_games import labels
+    from .outbound_games import labels, game_description
     lines = ["Outbound Watch - games, launchers and VR"]
     if not rows:
         lines.append("No games found. Add one with:  linux-guard outbound add-game /path/to/game")
-    for r in rows:
+    ordered = hierarchy(
+        rows, lambda r: r["game"]["id"], lambda r: r["game"].get("launcher", ""),
+        lambda r: r["game"].get("kind") in ("launcher", "vr"),
+        lambda r: r["game"].get("kind") in ("game", "vr-tool") or
+        (r["game"].get("kind") == "vr" and str(r["game"].get("launcher", "")).startswith("launcher:")))
+    # Put launchers that have games first, keeping the remaining order stable.
+    blocks, current = [], []
+    for item in ordered:
+        if not item[1] and current:
+            blocks.append(current)
+            current = []
+        current.append(item)
+    if current:
+        blocks.append(current)
+    companions = [b for b in blocks if b[0][0]["game"].get("kind") in ("companion", "tool")]
+    blocks = [b for b in blocks if b[0][0]["game"].get("kind") not in ("companion", "tool")]
+    blocks.sort(key=lambda b: 0 if b[0][0]["game"].get("kind") == "launcher" and len(b) > 1 else 1)
+
+    def emit(r, nested):
         g = r["game"]
-        lines += ["", f"{g['name']}  [{', '.join(labels(g))}]  - {outbound.MODE_TEXT[r['mode']]}  (id: {g['id']})"]
+        ind = "    " if nested else ""
+        kind = g.get("kind")
+        tags = list(labels(g))
+        tag = {"launcher": "Game launcher", "vr-tool": "VR tools", "companion": "Game companion",
+               "tool": "Steam compatibility tool"}.get(kind)
+        if tag:
+            tags.insert(0, tag)
+        lines.extend(["", f"{ind}{g['name']}  [{', '.join(tags)}]  - {outbound.MODE_TEXT[r['mode']]}  (id: {g['id']})"])
+        if kind in ("companion", "tool"):
+            lines.append(ind + "  " + game_description(g))
+            if g.get("companion_for") == "rsi:starcitizen":
+                lines.append(ind + "  For: Star Citizen")
         if r["launcher"]:
-            lines.append(f"  Launcher: {r['launcher']}")
+            lines.append(ind + ("  Used with: " if kind == "vr-tool" else "  Launcher: ") + r["launcher"])
         if g.get("started_by"):
             other = cat.games.get(g["started_by"])
             if other:
-                lines.append(f"  Started by: {other['name']}")
+                lines.append(ind + f"  Started by: {other['name']}")
         cs = r["connections"]
         if not cs:
-            lines.append("  No outgoing connections right now.")
+            lines.append(ind + "  No outgoing connections right now.")
         for c in cs:
-            lines.append(outbound.conn_line(c))
-    lines += ["", f"Result: {len(rows)} game(s), launcher(s) and VR tool(s)."]
+            lines.append(ind + outbound.conn_line(c))
+
+    for block in blocks:
+        for r, nested in block:
+            emit(r, nested)
+    if companions:
+        lines += ["", "== Game companions & tools =="]
+        for block in companions:
+            for r, nested in block:
+                emit(r, True)
+    lines += ["", f"Result: {len(rows)} game(s), launcher(s), companion(s) and VR tool(s)."]
     return lines
 
 
 def programs_lines(rows):
     lines = ["Outbound Watch - all programs"]
+    ordered = hierarchy(
+        rows, lambda r: r["id"], lambda r: r.get("launcher", ""),
+        lambda r: r.get("category") == outbound_apps.LAUNCHERS or r.get("kind") == "vr",
+        lambda r: r.get("category") in (outbound_apps.GAMES, outbound_apps.VR_TOOLS))
+    # Keep category sections together: move nested entries into the parent's section only once.
     current = None
-    for r in rows:
-        if r["category"] != current:
+
+    def emit(r, nested):
+        ind = "    " if nested else ""
+        badge = "  [NEW / never seen before]" if r.get("never_seen") else ""
+        from . import outbound_grouping as og
+        mode_text = outbound.MODE_TEXT[r["mode"]]
+        if r.get("mode") == "watch" and og.is_browser(r):
+            mode_text = "Browser"
+        lines.append(f"{ind}{r['name']}  - {mode_text}  (id: {r['id']}){badge}")
+        lines.append(f"{ind}  {r['description']}")
+        for c in r["connections"]:
+            lines.append(ind + outbound.conn_line(c))
+        if not r["connections"]:
+            lines.append(ind + "  No outgoing connections right now.")
+
+    for r, nested in ordered:
+        if not nested and r["category"] != current:
             current = r["category"]
             lines += ["", f"== {current} =="]
-        badge = "  [NEW / never seen before]" if r.get("never_seen") else ""
-        lines.append(f"{r['name']}  - {outbound.MODE_TEXT[r['mode']]}  (id: {r['id']}){badge}")
-        lines.append(f"  {r['description']}")
-        for c in r["connections"]:
-            lines.append(outbound.conn_line(c))
-        if not r["connections"]:
-            lines.append("  No outgoing connections right now.")
+        emit(r, nested)
     lines += ["", f"Result: {len(rows)} program(s)."]
     return lines
 
@@ -130,7 +200,14 @@ def run(a, say=print):
     if act == "list":
         _need(args, 0, "list")
         conns, warnings = outbound.snapshot(a.include_local, not a.no_dns)
-        conns = [c for c in conns if cf(c.friendly.get("category")) and matches_search(c.friendly, a.search)]
+        if a.category and cf(outbound_apps.LAUNCHERS):
+            parents = {c.app_id for c in conns if cf(c.friendly.get("category"))}
+            conns = [c for c in conns if (cf(c.friendly.get("category")) or
+                     (c.friendly.get("category") == outbound_apps.GAMES and
+                      c.friendly.get("launcher") in parents)) and
+                     matches_search(c.friendly, a.search)]
+        else:
+            conns = [c for c in conns if cf(c.friendly.get("category")) and matches_search(c.friendly, a.search)]
         if a.json:
             dump(outbound.as_dicts(conns))
         else:
@@ -142,6 +219,18 @@ def run(a, say=print):
         if not (1 <= a.interval <= 3600) or a.count < 0:
             raise RuntimeError("use an interval from 1 to 3600 seconds and a count of 0 or more")
         return outbound.run_watch(say, a.interval, a.count, a.include_local, not a.no_dns)
+    if getattr(a, "recent", False):
+        if act != "report":
+            raise RuntimeError("--recent is used with: linux-guard outbound report --recent")
+        from . import outbound_alerts
+        _need(args, 0, "report --recent")
+        alerts = outbound_alerts.recent()
+        if a.json:
+            dump(alerts)
+        else:
+            for line in outbound_alerts.lines(alerts):
+                say(line)
+        return 0
     if act == "report":
         _need(args, 0, "report")
         if a.json:
@@ -287,8 +376,23 @@ def run(a, say=print):
         return 0
     if act == "control":
         sub = args[0] if args else "status"
-        if len(args) > 1 or sub not in ("on", "off", "status"):
-            raise RuntimeError("use: linux-guard outbound control on|off|status")
+        if len(args) > 1 or sub not in ("on", "off", "status", "rules"):
+            raise RuntimeError("use: linux-guard outbound control on|off|status|rules")
+        if sub == "rules":
+            if os.geteuid() != 0:
+                print("Enter your root password to view Linux Guard's outbound firewall rules. "
+                      "This only reads the rules.", file=sys.stderr, flush=True)
+            try:
+                rc, out = control.show_rules()
+            except (OSError, subprocess.SubprocessError) as e:
+                raise RuntimeError(str(e))
+            if a.json and rc == 0:
+                dump({"table": "inet " + control.TABLE, "rules": out.strip()})
+            elif out:
+                say(out.rstrip())
+            if rc:
+                say("Could not read the Outbound Control firewall rules.")
+            return 0 if rc == 0 else 1
         if sub == "on" or sub == "off":
             if not cli.unlock("outbound-control-" + sub):
                 return 1

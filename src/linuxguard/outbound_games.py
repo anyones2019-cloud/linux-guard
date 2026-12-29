@@ -2,7 +2,7 @@
 # Copyright (C) 2026 David Watters
 """Find games, launchers and VR tools and map running processes to them.
 Only the standard library is used: the root helper runs a copy of this file and of outbound_net.py."""
-import configparser, hashlib, json, os, re, shlex, shutil, sqlite3, stat, struct
+import configparser, hashlib, json, os, re, shlex, shutil, sqlite3, stat, struct, unicodedata
 from pathlib import Path
 
 
@@ -180,6 +180,125 @@ SKIP_EXE = re.compile(r"^(unins\d*|uninstall.*|setup.*|install.*|vc_?redist.*|dx
                       r".*crash.*|dotnet.*|physx.*|oalinst.*)$", re.I)
 
 
+
+HELPER_NAME = re.compile(
+    r"^(?:"
+    r"easy[ _-]?anti[ _-]?cheat.*|eac[ _-].*|start_protected_game|"
+    r"battl[ _-]?eye.*|beservice.*|be[ _-]?launcher|"
+    r"vc[ _-]?redist.*|vcredist.*|vcrun.*|(?:microsoft[ _-]?)?visual[ _-]?c(?:\+\+|pp).*|"
+    r"direct[ _-]?x.*|dx[ _-]?setup.*|dxwebsetup.*|"
+    r"power[ _-]?shell.*|pwsh(?:[-_. ].*)?|\.?net(?:[ _-]?(?:framework|runtime|desktop|core|\d).*)?|"
+    r"dotnet.*|ndp\d.*|(?:microsoft[ _-]?)?\.net.*|microsoft[ _-]?(?:dotnet|windows desktop runtime).*|"
+    r"unins\d*.*|uninstall.*|uninst.*|"
+    r".*crash[ _-]?(?:report(?:er)?|handler|sender|dump|reporter).*|.*crashpad.*|crashreport.*|"
+    r"unity[ _-]?crash.*|bs[ _-]?crash.*|"
+    r"(?:nvidia[ _-]?)?physx.*|oalinst.*|openal.*|xna[ _-]?framework.*|"
+    r"(?:microsoft[ _-]?)?(?:edge[ _-]?)?webview2.*|"
+    r"_?common[ _-]?redist|redistributables?|"
+    r"wine[ _-]?(?:mono|gecko)|windows[ _-]?(?:mono)|"
+    r"epic[ _-]?online[ _-]?services|eos[ _-]?(?:overlay|bootstrapper|sdk).*|"
+    r"7[ _-]?zip.*|winrar.*|notepad\+\+.*|"
+    r"qtwebengineprocess|cef[ _-]?sharp.*|"
+    r"monado[ _-]?build"
+    r")$", re.I)
+
+
+def is_helper(name):
+    """Known runtime, installer, anti-cheat or crash-reporting program, not a game."""
+    if not name:
+        return False
+    n = base(str(name)).strip()
+    n = re.sub(r"\.(exe|msi|appimage|sh)$", "", n, flags=re.I)
+    if n.lower() in ("monado-build", "monado build"):
+        return False
+    return bool(HELPER_NAME.fullmatch(n))
+
+
+def desktop_id(stem):
+    text = unicodedata.normalize("NFKD", str(stem)).encode("ascii", "ignore").decode("ascii").lower()
+    # Keep executable extensions readable but replace punctuation with dashes.
+    slug = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return "desktop:" + (slug or digest(str(stem)))
+
+
+def normal_name(name):
+    text = unicodedata.normalize("NFKD", str(name or "")).casefold()
+    text = re.sub(r"\.(exe|appimage)$", "", text.strip())
+    text = re.sub(r"\s*\((?:flatpak|native|linux|steam)\)\s*$", "", text)
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+COMPANION_TOOLS = [
+    (re.compile(r"gameglass", re.I), "GameGlass Hub", "companion", "GameGlass", "rsi:starcitizen",
+     "GameGlass Hub: touch-screen cockpit controls and overlays for games such as Star Citizen."),
+    (re.compile(r"sc[ _.-]?cockpit", re.I), "SC Cockpit Suite", "companion", "SC Cockpit", "rsi:starcitizen",
+     "SC Cockpit Suite: cockpit controls and companion tools for Star Citizen."),
+    (re.compile(r"lug[ _.-]?helper|linux[ _.-]?users[ _.-]?group[ _.-]?helper", re.I),
+     "LUG Helper", "companion", "LUG", "rsi:starcitizen",
+     "LUG Helper: helps install and maintain Star Citizen on Linux."),
+    (re.compile(r"proton[ _.-]?plus", re.I), "ProtonPlus", "tool", "", "",
+     "ProtonPlus: downloads Proton/Wine versions for running Windows games (Valve's Proton, not Proton VPN or Proton Mail)."),
+    (re.compile(r"proton[ _.-]?up|pupgui2", re.I), "ProtonUp-Qt", "tool", "", "",
+     "ProtonUp-Qt: downloads Proton/Wine versions for running Windows games (Valve's Proton, not Proton VPN or Proton Mail)."),
+]
+
+
+def companion_info(*values):
+    for v in values:
+        if not v:
+            continue
+        for pattern, name, kind, store, game, desc in COMPANION_TOOLS:
+            if pattern.search(str(v)):
+                return {"name": name, "kind": kind, "store": store, "companion_for": game, "description": desc}
+    return None
+
+
+def mark_companion(g, *extra):
+    if not g or g.get("source") == "Manual":
+        return g
+    ident = str(g.get("id", ""))
+    values = [ident, g.get("name", "")] + list(g.get("flatpaks") or []) + list(extra)
+    info = companion_info(*values)
+    if info:
+        g["kind"] = info["kind"]
+        g["name"] = (info["name"] if info["kind"] == "companion" or not g.get("name") or
+                     g.get("name") in (g.get("flatpaks") or []) else g["name"])
+        if info["store"]:
+            g["store"] = info["store"]
+        g["companion_for"] = info["companion_for"]
+        g["launcher"] = ""
+        g["vr"] = False
+    return g
+
+
+def game_description(g):
+    kind = g.get("kind")
+    if kind in ("companion", "tool"):
+        info = companion_info(g.get("id"), g.get("name"), *(g.get("flatpaks") or []))
+        if info:
+            return info["description"]
+        return "Companion program or tool for games."
+    l = ", ".join(labels(g))
+    if kind == "launcher":
+        return f"Game launcher or store program ({l})."
+    if kind == "vr":
+        return f"Virtual reality program or service ({l})."
+    if kind == "vr-tool":
+        return f"Script or tool for starting, stopping or setting up virtual reality ({l})."
+    if g.get("vr"):
+        return f"Virtual reality game ({l})."
+    return f"Game ({l})."
+
+
+def is_script(path):
+    if str(path).lower().endswith((".sh", ".bash", ".zsh", ".fish", ".py", ".ksh")):
+        return True
+    try:
+        return bool(path) and Path(path).is_file() and read_bytes(path, 2) == b"#!"
+    except OSError:
+        return False
+
+
 def is_wine(n):
     n = base(n).lower()
     return n in ("wine", "wine64", "wine32", "wine-preloader", "wine64-preloader", "wineserver", "proton",
@@ -288,11 +407,13 @@ class Catalog:
         self.home = Path(home or os.environ.get("HOME") or Path.home())
         self.system = system
         self.games = {}
+        self.aliases = {}
+        self.helpers = []
         self.prefixes = []
         self._index = None
         if entries is not None:              # a catalogue sent to the root helper
             for g in entries:
-                self.add(dict(g))
+                self.add(mark_companion(dict(g)))
             return
         for g in manual:
             if isinstance(g, dict) and g.get("id") and g.get("name"):
@@ -309,6 +430,8 @@ class Catalog:
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue                     # one damaged file must not hide every other game
         self.link()
+        for g in list(self.games.values()):
+            mark_companion(g)
 
     # -------------------------------------------------------------- helpers
     def h(self, p):
@@ -753,6 +876,11 @@ class Catalog:
                 if not isdir(first) or first.is_symlink():
                     continue
                 low = first.name.lower()
+                if is_helper(first.name):
+                    helper_files = [str(x) for x in ls(first) if x.is_file() and x.suffix.lower() == ".exe"]
+                    self.helpers.append({"name": first.name, "prefix": str(p), "paths": [str(first)],
+                                         "files": helper_files})
+                    continue
                 if low in ("common files", "windows", "internet explorer", "windows nt", "windows media player",
                            "microsoft", "wine", "dotnet", "reference assemblies", "msbuild", "windowsapps",
                            "roberts space industries", "steam", "installshield installation information"):
@@ -781,7 +909,8 @@ class Catalog:
                                     stack.append((x, depth + 1))
                             elif x.suffix.lower() == ".exe":
                                 n = x.name.lower()
-                                if n not in WINE_SYSTEM and (n in PROC_KNOWN or not SKIP_EXE.match(x.stem)):
+                                if n not in WINE_SYSTEM and (n in PROC_KNOWN or
+                                        (not SKIP_EXE.match(x.stem) and not is_helper(n))):
                                     exes.append(x)
                     games = [x for x in exes if x.name.lower() not in PROC_KNOWN]
                     for x in exes:
@@ -832,6 +961,8 @@ class Catalog:
 
     def local_game(self, folder, source="Standalone", launcher=""):
         folder = Path(folder)
+        if is_helper(folder.name):
+            return None
         files = [str(p) for p in ls(folder) if self.executable(p) and p.name.lower() not in WINE_SYSTEM
                  and not SKIP_EXE.match(p.stem)]
         name, gid = folder.name, ""
@@ -887,7 +1018,7 @@ class Catalog:
                                     for x in ls(p / sub))
                     if found:
                         self.local_game(p)
-                elif self.executable(p) and not self.covered(str(p)):
+                elif self.executable(p) and not self.covered(str(p)) and not is_helper(p.name):
                     self.add_file_game("file:" + digest(real(p)), self.pretty(p), str(p), "Standalone",
                                        use_folder=False)
 
@@ -921,12 +1052,149 @@ class Catalog:
             if p:
                 self.known(PROC_KNOWN[cmd], files=[p])
 
+    def merge_desktop(self, target, old_id, chosen="", direct=False):
+        self.aliases[old_id] = target["id"]
+        self.aliases[desktop_id(old_id.split(":", 1)[1])] = target["id"]
+        # Associate only a specific program file. A shared wrapper may start several different games.
+        if chosen and direct:
+            b = base(chosen).lower()
+            generic = {"xdg-open", "gio", "kioclient", "kioclient5", "kioclient6", "kde-open", "kde-open5",
+                       "flatpak", "env", "sh", "bash", "dash", "zsh", "fish", "python", "python3", "snap",
+                       "gamemoderun", "mangohud", "steam", "lutris", "heroic", "faugus-launcher"}
+            if b not in generic and not is_wine(b):
+                owner = self.match_path(chosen)
+                if owner is None:
+                    target.setdefault("files", []).append(chosen)
+                    self._index = None
+        self.aliases.pop(target["id"], None) if self.aliases.get(target["id"]) == target["id"] else None
+        return target
+
+    def desktop_target(self, p, de, name, args, prefix=""):
+        tokens = []
+        for a in args:
+            tokens.append(a)
+            if " " in a and not a.startswith("/") or ("steam://" in a.lower() and " " in a):
+                try:
+                    tokens.extend(shlex.split(a))
+                except ValueError:
+                    pass
+        # Some desktop files put a Steam URL and other commands inside a shell command.
+        joined = " ".join(tokens)
+        steam_ids = re.findall(r"(?i)steam://(?:rungameid|run|launch)/(\d+)", joined)
+        for i, a in enumerate(tokens):
+            if a.lower() in ("-applaunch", "--applaunch") and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                steam_ids.append(tokens[i + 1])
+            else:
+                m = re.fullmatch(r"--?applaunch=(\d+)", a, re.I)
+                if m:
+                    steam_ids.append(m.group(1))
+        for sid in steam_ids:
+            n = int(sid)
+            if n > 0xFFFFFFFF:
+                high = str(n >> 32)
+                for key in ("steam-shortcut:" + high, "steam:" + high):
+                    if key in self.games:
+                        return self.games[key], "", False
+            for key in ("steam:" + sid, "steam-shortcut:" + sid):
+                if key in self.games:
+                    return self.games[key], "", False
+
+        # Executable paths identify a particular installed game or launcher.
+        workdir = de.get("Path", "")
+        for i, a in enumerate(tokens):
+            t = translate_win(a, prefix)
+            path = self.ab(t)
+            if not path and workdir and i == 0 and not t.startswith("-"):
+                candidate = Path(workdir) / t
+                if candidate.is_absolute() and candidate.is_file():
+                    path = str(candidate)
+            if not path and i == 0 and t:
+                path = shutil.which(t, path=None if self.system else str(self.h(".local/bin"))) or ""
+            if path:
+                g = self.match_path(path)
+                if g and g.get("kind") != "app":
+                    return g, path, True
+
+        steam_specific = bool(steam_ids)
+
+        # The command itself, or a command wrapped by another program, may be a known launcher.
+        candidates = [tokens[0]] if tokens else []
+        for i, a in enumerate(tokens):
+            if a in FLATPAK_KNOWN or a.lower() in PROC_KNOWN and a.lower().endswith(".exe"):
+                candidates.append(a)
+            elif tokens and base(tokens[0]).lower() in ("sh", "bash", "dash", "zsh", "gamemoderun",
+                                                       "mangohud", "distrobox", "toolbox", "prime-run") and i > 0:
+                candidates.append(a)
+        if not steam_specific:
+            for a in candidates:
+                b = base(a.rstrip(";")).lower()
+                k = FLATPAK_KNOWN.get(a) or PROC_KNOWN.get(b)
+                if k:
+                    return self.known(k), "", False
+                if re.fullmatch(r"(?:bazzite[-_])?steam(?:[-_](?:big[-_]?picture|bpm|bigpicture|gamepadui))?(?:\.sh)?", b):
+                    return self.known("steam"), "", False
+            if re.search(r"(?i)steam://(?:open|nav)/", joined):
+                return self.known("steam"), "", False
+
+        def by_name(value, aliases=True):
+            n = normal_name(value)
+            if not n:
+                return None
+            if aliases:
+                for k, (key, label, store, vr) in KNOWN.items():
+                    if n in (normal_name(label), normal_name(k)):
+                        if key in self.games:
+                            return self.games[key]
+                        # A desktop shortcut under a known launcher's exact name identifies that launcher.
+                        return self.known(k)
+                if n in ("steambigpicturemode", "steambigpicture", "steambpm", "bigpicturemode"):
+                    return self.known("steam")
+            wm = re.fullmatch(r"steamapp(\d+)", n)
+            if wm and "steam:" + wm.group(1) in self.games:
+                return self.games["steam:" + wm.group(1)]
+            matches = [g for g in self.games.values()
+                       if g.get("kind") not in ("app", "vr-tool") and normal_name(g.get("name")) == n]
+            if len(matches) == 1:
+                return matches[0]
+            if matches:
+                priority = lambda g: (0 if g.get("source") == "Manual" else
+                                      1 if g.get("kind") == "launcher" else
+                                      2 if str(g.get("id", "")).startswith("steam:") else 3,
+                                      str(g.get("id", "")))
+                matches.sort(key=priority)
+                # Multiple unrelated desktop shortcuts with the same name are ambiguous; merge only
+                # into an installed launcher or store game.
+                best = matches[0]
+                if priority(best)[0] <= 2:
+                    return best
+            return None
+
+        wmclass = de.get("StartupWMClass", "")
+        if wmclass:
+            k = PROC_KNOWN.get(wmclass.lower()) or FLATPAK_KNOWN.get(wmclass)
+            if k and not steam_specific:
+                return self.known(k), "", False
+            g = by_name(wmclass, aliases=not steam_specific)
+            if g:
+                return g, "", False
+        if steam_specific:
+            return None, "", False
+        g = by_name(name)
+        if g:
+            return g, "", False
+        # Desktop file names made by Steam and other launchers.
+        m = re.fullmatch(r"(?i)(?:steam|steamapp)[-_](?:app[-_]?)?(\d+)", p.stem)
+        if m and "steam:" + m.group(1) in self.games:
+            return self.games["steam:" + m.group(1)], "", False
+        g = by_name(p.stem) if p.stem != name else None
+        return g, "", False
+
     def desktop(self):
         dirs = [self.h(".local/share/applications"), self.h("Desktop")]
         if self.system:
             dirs += [Path("/usr/local/share/applications"), Path("/usr/share/applications")]
         for d in dirs:
-            for p in ls(d):
+            for p in sorted(ls(d), key=lambda x: x.name):
                 if p.suffix != ".desktop":
                     continue
                 cp = ini(p)
@@ -937,7 +1205,9 @@ class Catalog:
                 cats = de.get("Categories", "").split(";")
                 vr = bool(re.search(r"\b(wayvr|alvr|monado|steamvr|wivrn|vorpx|pimax|openxr)\b",
                                     name + " " + p.name, re.I))
-                if de.get("Hidden", "").lower() == "true" or not ex or ("Game" not in cats and not vr):
+                companion = companion_info(name, p.stem)
+                if de.get("Hidden", "").lower() == "true" or not ex or (
+                        "Game" not in cats and not vr and not companion):
                     continue
                 try:
                     args = [a for a in shlex.split(ex) if not re.fullmatch(r"%[a-zA-Z]", a)]
@@ -952,6 +1222,35 @@ class Catalog:
                     continue
                 first = base(args[0]).lower()
                 chosen = args[0]
+                old_id = "desktop:" + p.stem
+
+                if not companion and (is_helper(name) or
+                        any(is_helper(a) for a in args[-1:] if a.lower().endswith(".exe"))):
+                    continue
+
+                target, matched, direct = self.desktop_target(p, de, name, args, prefix)
+                if target is not None:
+                    # A VR helper script is separate from the runtime it starts or stops.
+                    token_script = next((self.ab(a) for a in args[:2] if self.ab(a) and is_script(self.ab(a))), "")
+                    if not (vr and token_script and target.get("kind") == "vr" and
+                            self.vr_tool_script(name, p.stem, token_script)):
+                        self.merge_desktop(target, old_id, matched, direct)
+                        continue
+
+                if companion and first in ("flatpak", "snap"):
+                    fid = next((x for x in args[1:] if not x.startswith("-") and x not in ("run", "--command")
+                                and companion_info(x)), "")
+                    if fid:
+                        key = first + ":" + fid
+                        if key not in self.games:
+                            g = self.add(entry(key, companion["name"], "Flatpak" if first == "flatpak" else "Snap"))
+                            if first == "flatpak":
+                                g["flatpaks"] = [fid]
+                        else:
+                            g = self.games[key]
+                        mark_companion(g, name, p.stem)
+                        self.merge_desktop(g, old_id)
+                        continue
                 if is_wine(chosen) or first == "bottles-cli":
                     chosen = next((a for a in args[1:] if a.lower().endswith(".exe")), "")
                 elif first in ("flatpak", "lutris", "heroic", "faugus-launcher", "snap"):
@@ -960,15 +1259,55 @@ class Catalog:
                     continue
                 if not chosen:
                     continue
-                chosen = self.ab(chosen) or (shutil.which(chosen) or "")
-                if not chosen or self.covered(chosen):
+                chosen = translate_win(chosen, prefix)
+                chosen_path = self.ab(chosen) or (shutil.which(chosen) or "")
+                chosen = chosen_path
+                if not chosen:
                     continue
+
+                script = chosen
+                if base(chosen).lower() in ("sh", "bash", "dash", "zsh", "fish", "python", "python3") or \
+                        re.fullmatch(r"python3(?:\.\d+)?", base(chosen).lower()):
+                    script = next((self.ab(a) for a in args[1:] if self.ab(a)), chosen)
+                vr_tool = vr and self.vr_tool_script(name, p.stem, script)
+                if vr_tool or (companion and script != chosen):
+                    chosen = script
+                if self.covered(chosen):
+                    target = self.match_path(chosen)
+                    if target:
+                        self.merge_desktop(target, old_id)
+                    continue
+                key = desktop_id(p.stem)
+                if key in self.games:
+                    key += "-" + digest(str(p))[:6]
                 parent = Path(chosen).parent
                 own = inside(chosen, str(self.home)) or inside(chosen, "/opt")
-                g = self.add_file_game("desktop:" + p.stem, name, chosen, "VR" if vr else "Standalone",
-                                       prefix=prefix, paths=[str(parent)] if own else [])
+                paths = [str(parent)] if own and not vr_tool else []
+                g = self.add_file_game(key, name, chosen, "VR" if vr else "Standalone",
+                                       prefix=prefix, paths=paths)
+                self.aliases[old_id] = g["id"] if old_id != g["id"] else self.aliases.get(old_id, g["id"])
+                if old_id == g["id"]:
+                    self.aliases.pop(old_id, None)
                 if vr:
                     g["vr"] = True
+                if vr_tool:
+                    g["kind"] = "vr-tool"
+                    m = re.search(r"\b(wayvr|alvr|monado|steamvr|wivrn|vorpx|pimax|openxr)\b",
+                                  name + " " + p.name + " " + ex, re.I)
+                    if m:
+                        k = m.group(1).lower()
+                        k = "monado" if k == "openxr" else k
+                        parent_vr = self.known(k)
+                        g["launcher"] = parent_vr["id"]
+                if companion:
+                    mark_companion(g, name, p.stem)
+
+    @staticmethod
+    def vr_tool_script(name, stem, path):
+        text = (name + " " + stem).lower()
+        action = re.search(r"(^|[\s_.-])(build|start|stop|restart|install|setup|enable|disable|"
+                           r"launch|reset|update|toggle|restart)([\s_.-]|$)", text)
+        return bool(is_script(path) or action)
 
     def vr(self):
         manifests = [self.h(".config/openxr/1/active_runtime.json")]
@@ -1131,6 +1470,22 @@ class Catalog:
         win_exe = ""
         if wine:
             win_exe = next((c for c in candidates if base(c).lower().endswith(".exe")), "")
+        helper_name = win_exe or next((c for c in (exe, first) if c and is_helper(c)), "")
+        helper_folder = any(is_helper(h.get("paths", [""])[0]) and
+                            any(inside(c, h["paths"][0]) for c in candidates)
+                            for h in getattr(self, "helpers", []))
+        if (helper_name and is_helper(helper_name)) or helper_folder:
+            # Helpers are not separate games. Keep a helper with its only parent game when known.
+            if sid:
+                for key in ("steam:" + sid, "steam-shortcut:" + sid):
+                    if key in self.games:
+                        return self.games[key]
+            if prefix:
+                same = [g for g in self.games.values()
+                        if g.get("prefix") and g.get("kind") == "game" and real(g["prefix"]) == real(prefix)]
+                if len(same) == 1:
+                    return same[0]
+            return None
         if sid:
             for key in ("steam:" + sid, "steam-shortcut:" + sid):
                 if key in self.games:
@@ -1199,7 +1554,7 @@ class Catalog:
             if key not in self.games:
                 g = entry(key, fp, "Flatpak", "app")
                 g["flatpaks"] = [fp]
-                self.add(g)
+                self.add(mark_companion(g))
             return self.games[key]
         return None
 

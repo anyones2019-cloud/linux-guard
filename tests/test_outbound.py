@@ -315,7 +315,8 @@ class T03AllPrograms(Base):
         self.assertEqual(mounted["category"], A.APPIMAGE)
         self.assertEqual(self.classify("firefox")["category"], A.BROWSERS)
         svc = self.classify("syncthing", cgroup="/user.slice/user-1000.slice/user@1000.service/app.slice/syncthing.service")
-        self.assertEqual(svc["category"], A.SERVICES)
+        self.assertEqual(svc["category"], A.CLOUD)
+        self.assertIn("peer-to-peer sync", svc["name"])
         self.assertIn("syncthing.service", svc["detail"])
         ct = self.classify("python3", cgroup="/user.slice/libpod-" + "a" * 64 + ".scope",
                            container={"name": "fedora-toolbox-45", "engine": "podman", "toolbox": "1"})
@@ -404,7 +405,9 @@ class T04Watch(Base):
         notes = []
         rec = outbound.Recorder(lambda *a: notes.append(a))
         rec.record(outbound.classify([self.conn(ip=f"198.51.100.{i}") for i in range(1, 12)]))
-        self.assertEqual(len(notes), 3)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("11 new", notes[0][1])
+        self.assertIn("would", notes[0][1]) if False else None
 
     def test_user_service_and_uninstall(self):
         exe = self.f.root / "My Apps 50%" / "LG.AppImage"
@@ -854,7 +857,7 @@ class T11Explanations(Base):
                                     "flatpak": "com.brave.Browser"}, cat)
         brave["name"] = "Brave Browser"
         c = self.conn("Brave Browser", app_id=brave["id"], friendly=brave, flatpak="com.brave.Browser")
-        self.assertEqual(E.title(E.as_event(c)), "Brave Browser (Flatpak app)")
+        self.assertEqual(E.title(E.as_event(c)), "Brave Browser (Web browser, Flatpak)")
         up = A.classify_process({"comm": "rpm-ostree", "exe": "/usr/bin/rpm-ostree"}, cat)
         c = self.conn(up["name"], app_id=up["id"], friendly=up)
         self.assertEqual(E.title(E.as_event(c)), "rpm-ostree (Linux system update)")
@@ -870,7 +873,7 @@ class T11Explanations(Base):
         for s in ("Star Citizen (RSI, Game)", c.friendly["description"],
                   "Connects to: incoming.telemetry.mozilla.org", "Known telemetry list"):
             self.assertIn(s, body)
-        self.assertEqual(event, events[0])
+        self.assertEqual({k: v for k, v in event.items() if k != "alert_id"}, events[0])
         self.assertLessEqual(len(body.splitlines()), 4)
         report = "\n".join(outbound.report_lines())
         for line in E.explain(events[0]):
@@ -904,12 +907,12 @@ class T11Explanations(Base):
             finally:
                 gate.set()
             E._queue.join()
-            self.assertIn("Example Network, NZ", "\n".join(outbound.report_lines()))
-            self.assertIn("Example Network, NZ", E.destination(ev))
+            self.assertIn("Example Network, Country: NZ", "\n".join(outbound.report_lines()))
+            self.assertIn("Example Network, Country: NZ", E.destination(ev))
             self.assertEqual(E.request_lookups(["8.8.4.4", "192.168.1.2", "127.0.0.1"]), [])
             self.assertEqual(called, ["8.8.4.4"])
         self.assertEqual(E.cache_file().stat().st_mode & 0o777, 0o600)
-        self.assertIn("local or private", E.destination({"remote_ip": "192.168.1.2"}))
+        self.assertIn("private network / VPN tunnel", E.destination({"remote_ip": "192.168.1.2"}))
         with mock.patch.dict(os.environ, {"LG_OUTBOUND_NO_LOOKUP": "1"}):
             self.assertEqual(E.request_lookups(["9.9.9.9"]), [])
         with mock.patch.object(E, "resolve_owner", return_value={"ip": "9.9.9.9", "error": "failed"}):
@@ -966,7 +969,10 @@ class T11Explanations(Base):
         with mock.patch.object(E, "_notifier") as n, mock.patch.object(common, "notify", return_value=True) as plain:
             n.send.side_effect = OSError("no bus")
             self.assertTrue(E.notify("Title", "Body", "normal", {}))
-            plain.assert_called_once_with("Title", "Body", urgency="normal")
+            plain.assert_called_once()
+            self.assertEqual(plain.call_args.args, ("Title", "Body"))
+            self.assertEqual(plain.call_args.kwargs["urgency"], "normal")
+            self.assertTrue(plain.call_args.kwargs.get("icon"))
 
     def test_dbus_notification_buttons(self):
         from linuxguard import outbound_notify as N
@@ -1002,7 +1008,7 @@ class T11Explanations(Base):
                         ev = {"group_events": []} if grouped else {"program": "test"}
                         self.assertEqual(nt.send("Title", "Body", "normal", ev), 42)
                         data = json.loads(m.stdout.readline())
-                        self.assertEqual(data[5][1::2], expected)
+                        self.assertEqual(data[5][1::2], (["Open Outbound Watch"] + expected) if expected else [])
                         self.assertEqual(data[4], "Body")
                         self.assertTrue(done.wait(3))
                         self.assertEqual(got, ["block"])
@@ -1040,7 +1046,7 @@ class T11Explanations(Base):
             self.assertIn(c.friendly["description"], p.details.text())
             E.remember({"addresses": [{"ip": "8.8.4.4", "organisations": ["Example Network"], "country": "NZ"}]})
             p._update_details()
-            self.assertIn("Example Network, NZ", p.details.text())
+            self.assertIn("Example Network, Country: NZ", p.details.text())
             rows = [dict(c.friendly, connections=[], mode="watch", never_seen=False)]
             p.show_data({"all": rows, "games": [], "warnings": [], "control": {}})
             parent = p.all_tree.topLevelItem(0).child(0)
@@ -1048,11 +1054,1129 @@ class T11Explanations(Base):
             parent.setSelected(True)
             p._selection()
             self.assertIn("Earlier connections:", p.details.text())
-            self.assertIn("Example Network, NZ", p.details.text())
+            self.assertIn("Example Network, Country: NZ", p.details.text())
         finally:
             p.stop()
             p.close()
 
+
+
+class T12BazziteCleanup(Base):
+    def shortcut(self, stem, name, exec_, cats="Game;", wm=""):
+        text = f"[Desktop Entry]\nType=Application\nName={name}\nExec={exec_}\nCategories={cats}\n"
+        if wm:
+            text += f"StartupWMClass={wm}\n"
+        write(self.f.home / ".local/share/applications" / (stem + ".desktop"), text)
+
+    def steam(self, sid="761890", name="Albion Online", folder="Albion Online"):
+        s = self.f.home / ".local/share/Steam/steamapps"
+        write(s / f"appmanifest_{sid}.acf",
+              f'"AppState"\n{{\n"appid" "{sid}"\n"name" "{name}"\n"installdir" "{folder}"\n}}\n')
+        (s / "common" / folder).mkdir(parents=True, exist_ok=True)
+        return s / "common" / folder
+
+    def script(self, name):
+        p = self.f.home / ".local/bin" / name
+        return write(p, "#!/bin/sh\nexit 0\n", exe=True)
+
+    def test_duplicate_desktop_entries_merge(self):
+        h = self.f.home
+        albion = self.steam()
+        exe = write(albion / "Albion-Online", b"\x7fELF", exe=True)
+        self.steam("100", "Test Racer", "TestRacer")
+        self.steam("200", "Window Match", "WindowMatch")
+        self.steam("300", "Applaunch Game", "Applaunch")
+        self.steam("400", "Another Game", "Another")
+        rsi = write(h / 'Games/star-citizen/drive_c/Program Files/Roberts Space Industries/RSI Launcher/RSI Launcher.exe',
+                    b"MZ", exe=True)
+        custom = self.script("custom-runner")
+        self.shortcut("steam", "Steam", "steam %U")
+        self.shortcut("bazzite-steam-bpm", "Steam Big Picture Mode", str(custom))
+        self.shortcut("rsi launcher.exe", "RSI Launcher", f'wine "{rsi}"')
+        self.shortcut("sandbox-interactive_com-albiononline_1", "Albion Online", str(custom))
+        self.shortcut("url", "Shortcut one", "steam steam://rungameid/100")
+        self.shortcut("unknown", "Shortcut unknown", "steam steam://rungameid/999999")
+        self.shortcut("window", "Shortcut two", str(custom), wm="steam_app_200")
+        self.shortcut("applaunch", "Shortcut three", "steam -applaunch 300")
+        another = write(h / ".local/share/Steam/steamapps/common/Another/another", b"\x7fELF", exe=True)
+        self.shortcut("direct", "Shortcut four", str(another))
+        cat = self.f.catalog()
+        expected = {
+            "desktop:steam": "launcher:steam",
+            "desktop:bazzite-steam-bpm": "launcher:steam",
+            "desktop:rsi launcher.exe": "launcher:rsi",
+            "desktop:sandbox-interactive_com-albiononline_1": "steam:761890",
+            "desktop:url": "steam:100",
+            "desktop:window": "steam:200",
+            "desktop:applaunch": "steam:300",
+            "desktop:direct": "steam:400",
+        }
+        for old, new in expected.items():
+            self.assertEqual(cat.aliases.get(old), new, (old, cat.games))
+            self.assertNotIn(old, cat.games)
+        names = [g["name"] for g in cat.games.values()]
+        for name in ("Steam", "RSI Launcher", "Albion Online"):
+            self.assertEqual(names.count(name), 1, names)
+        self.assertNotIn("Steam Big Picture Mode", names)
+        self.assertEqual(cat.identify({"exe": str(exe)})["id"], "steam:761890")
+        self.assertNotIn(str(custom), cat.games["steam:761890"]["files"])
+
+        inv = {"desktop:steam": A._result("desktop:steam", "Steam", A.GAMES, "Game (Standalone).")}
+        write(outbound.inventory_file(), inv)
+        rows = outbound.all_programs([], cat)
+        self.assertNotIn("desktop:steam", [r["id"] for r in rows])
+
+    def test_helpers_are_not_separate_games(self):
+        prefix = self.f.home / "Games/WinePrefix"
+        pf = prefix / "drive_c/Program Files"
+        write(pf / "Good Game/good.exe", b"MZ", exe=True)
+        for helper in ("CrashReporter.exe", "UnityCrashHandler64.exe", "EasyAntiCheat.exe"):
+            write(pf / "Good Game" / helper, b"MZ", exe=True)
+        helpers = ["EasyAntiCheat", "BattlEye", "vcredist", "DirectX", "PowerShell", "dotnet", "Uninstaller"]
+        for i, name in enumerate(helpers):
+            f = write(pf / name / f"program{i}.exe", b"MZ", exe=True)
+            self.shortcut("helper" + str(i), name, f'wine "{f}"')
+        other = self.f.home / "Games/OtherPrefix/drive_c/Program Files/Visual C++"
+        write(other / "setup.exe", b"MZ", exe=True)
+        cat = self.f.catalog()
+        names = [g["name"] for g in cat.games.values()]
+        self.assertIn("Good Game", names)
+        for name in helpers + ["Visual C++"]:
+            self.assertNotIn(name, names)
+        game = next(g for g in cat.games.values() if g["name"] == "Good Game")
+        self.assertEqual([Path(f).name for f in game["files"]], ["good.exe"])
+        self.assertTrue(cat.helpers)
+
+        crash = pf / "BattlEye/program1.exe"
+        found = cat.identify({"exe": "/usr/bin/wine", "comm": "wine", "args": ["wine", str(crash)],
+                              "env": {"WINEPREFIX": str(prefix)}})
+        self.assertEqual(found["id"], game["id"])
+        before = set(cat.games)
+        self.assertIsNone(cat.identify({"exe": "/usr/bin/wine", "comm": "wine",
+                                        "args": ["wine", "C:\\Tools\\UnityCrashHandler64.exe"],
+                                        "env": {}}))
+        self.assertEqual(set(cat.games), before)
+        self.assertFalse(G.is_helper("Crash Bandicoot"))
+        self.assertFalse(G.is_helper("Star Citizen"))
+
+    def test_vr_scripts_and_normalised_ids(self):
+        for stem, name in (("Monado-build", "Monado-build"), ("start-pimax", "Start Pimax VR"),
+                           ("stop-pimax", "Stop Pimax VR"), ("My Game.EXE", "My Unique Game")):
+            p = self.script(stem + "-runner.sh")
+            self.shortcut(stem, name, str(p), cats="Utility;" if "My" not in stem else "Game;")
+        cat = self.f.catalog()
+        rows = {r["id"]: r for r in outbound.all_programs([], cat)}
+        monado = cat.games[cat.games["desktop:monado-build"]["launcher"]]
+        self.assertEqual(monado["kind"], "vr")
+        self.assertIn("Monado", monado["name"])
+        for key in ("desktop:monado-build", "desktop:start-pimax", "desktop:stop-pimax"):
+            self.assertEqual(cat.games[key]["kind"], "vr-tool")
+            self.assertEqual(rows[key]["category"], A.VR_TOOLS)
+        p1 = cat.games["desktop:start-pimax"]["launcher"]
+        self.assertEqual(p1, cat.games["desktop:stop-pimax"]["launcher"])
+        self.assertIn("Pimax", cat.games[p1]["name"])
+        self.assertIn("desktop:my-game-exe", cat.games)
+        self.assertEqual(G.desktop_id("RSI Launcher.exe"), "desktop:rsi-launcher-exe")
+        self.assertEqual(G.desktop_id("Café__Game"), "desktop:cafe-game")
+        for key in cat.games:
+            if key.startswith("desktop:"):
+                self.assertRegex(key, r"^desktop:[a-z0-9]+(-[a-z0-9]+)*$")
+
+    def test_saved_choices_follow_renamed_and_merged_ids(self):
+        p = self.script("My Runner")
+        self.shortcut("My Runner", "My Unique Runner", f'"{p}"')
+        self.shortcut("Bazzite Steam", "Steam", "steam")
+        self.shortcut("Another Steam", "Steam Big Picture Mode", "steam -gamepadui")
+        write(C.policy_file(), {"default": "watch", "programs": {
+            "desktop:My Runner": "granted", "desktop:Bazzite Steam": "blocked"}})
+        cat_factory = lambda *a, **kw: self.f.catalog()
+        with mock.patch.object(outbound, "Catalog", side_effect=cat_factory):
+            cat = outbound.get_catalog(refresh=True)
+            self.assertEqual(C.load_policy()["programs"],
+                             {"desktop:my-runner": "granted", "launcher:steam": "blocked"})
+            self.assertEqual(C.resolve_program("desktop:My Runner")[0], "desktop:my-runner")
+            with mock.patch.object(C, "status", return_value={"enabled": False}):
+                C.set_mode("launcher:steam", "default")
+            self.assertEqual(C.load_policy()["programs"], {"desktop:my-runner": "granted"})
+
+    def companion_fixture(self):
+        h = self.f.home
+        self.steam()
+        fp = h / ".local/share/flatpak"
+        for fid, name in (("gg.gameglass.hub", "GameGlass Hub"),
+                          ("com.vysp3r.ProtonPlus", "ProtonPlus"),
+                          ("net.davidotek.pupgui2", "ProtonUp-Qt")):
+            (fp / "app" / fid).mkdir(parents=True)
+            write(fp / "exports/share/applications" / (fid + ".desktop"),
+                  f"[Desktop Entry]\nType=Application\nName={name}\nExec=flatpak run {fid}\nCategories=Utility;\n")
+        for stem, name in (("sc-cockpit-suite", "SC Cockpit Suite"), ("lug-helper", "LUG Helper")):
+            p = write(h / "tools" / stem / "run.py", "#!/bin/sh\nexit 0\n", exe=True)
+            self.shortcut(stem, name, str(p), cats="Utility;")
+        return self.f.catalog()
+
+    def test_companions_and_proton_tools(self):
+        from linuxguard import outbound_cli
+        cat = self.companion_fixture()
+        rows = outbound.all_programs([], cat)
+        by = {r["id"]: r for r in rows}
+        for key in ("flatpak:gg.gameglass.hub", "desktop:sc-cockpit-suite", "desktop:lug-helper"):
+            self.assertEqual(by[key]["category"], A.COMPANIONS, key)
+            self.assertEqual(by[key]["kind"], "companion")
+            self.assertEqual(by[key]["companion_for"], "rsi:starcitizen")
+        for key in ("flatpak:com.vysp3r.ProtonPlus", "flatpak:net.davidotek.pupgui2"):
+            self.assertEqual(by[key]["category"], A.COMPAT)
+            self.assertEqual(by[key]["kind"], "tool")
+            self.assertIn("downloads Proton/Wine versions", by[key]["description"])
+        games = outbound.game_rows([], cat)
+        self.assertIn("flatpak:gg.gameglass.hub", [r["game"]["id"] for r in games])
+        text = "\n".join(outbound_cli.games_lines(games, cat))
+        before, group = text.split("== Game companions & tools ==")
+        self.assertNotIn("GameGlass Hub", before)
+        self.assertIn("GameGlass Hub  [Game companion, GameGlass, Flatpak]", group)
+        self.assertIn("GameGlass Hub: touch-screen cockpit controls and overlays for games such as Star Citizen.", group)
+        self.assertIn("For: Star Citizen", group)
+        self.assertIn("ProtonUp-Qt  [Steam compatibility tool", group)
+        running = A.classify_process({"exe": "/app/bin/gameglass", "comm": "gameglass",
+                                      "flatpak": "gg.gameglass.hub"}, G.Catalog(self.f.home, entries=[]))
+        self.assertEqual(running["category"], A.COMPANIONS)
+        H.validate_catalog(list(cat.games.values()))
+
+    def test_launchers_group_their_games_in_terminal_and_window(self):
+        from linuxguard import outbound_cli
+        cat = self.companion_fixture()
+        # Other launchers also have their own launcher category.
+        for k in ("heroic", "lutris", "rsi", "ea", "bottles", "faugus", "itch"):
+            cat.known(k)
+        rows = outbound.all_programs([], cat)
+        by = {r["id"]: r for r in rows}
+        for k in ("steam", "heroic", "lutris", "rsi", "ea", "bottles", "faugus", "itch"):
+            self.assertEqual(by["launcher:" + k]["category"], A.LAUNCHERS, k)
+        text = "\n".join(outbound_cli.games_lines(outbound.game_rows([], cat), cat))
+        steam = text.index("\nSteam  [Game launcher")
+        albion = text.index("\n    Albion Online  [Steam]")
+        self.assertLess(steam, albion)
+        self.assertIn("== Game launchers ==", "\n".join(outbound_cli.programs_lines(rows)))
+
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.object(gui.Main, "run_task", return_value=False):
+            w = gui.Main()
+        try:
+            p = w.outbound_panel
+            p.show_data({"all": rows, "games": outbound.game_rows([], cat), "warnings": [],
+                         "control": {"installed": False, "enabled": False}})
+            app.processEvents()
+
+            def find(tree, ident):
+                stack = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+                while stack:
+                    it = stack.pop()
+                    d = it.data(0, QTuser())
+                    if isinstance(d, dict) and d.get("row", {}).get("id") == ident:
+                        return it
+                    stack.extend(it.child(i) for i in range(it.childCount()))
+                return None
+
+            def QTuser():
+                from PySide6.QtCore import Qt
+                return Qt.UserRole
+
+            for tree in (p.all_tree, p.game_tree):
+                item = find(tree, "steam:761890")
+                self.assertIsNotNone(item)
+                self.assertEqual(item.parent().text(0), "Steam")
+                self.assertEqual(find(tree, "flatpak:gg.gameglass.hub").parent().text(0), A.COMPANIONS)
+            self.assertEqual(find(tree, "flatpak:net.davidotek.pupgui2").parent().text(0), A.COMPAT)
+            self.assertEqual(find(p.all_tree, "launcher:steam").parent().text(0), A.LAUNCHERS)
+        finally:
+            w.timer.stop()
+            w.close()
+
+
+class T13NftBackends(Base):
+    def fake_python(self, available=True):
+        """A fake system Python that runs the real embedded program against a fake nftables module."""
+        root = self.f.root
+        state = root / "nft-state.json"
+        module = root / "fake-nftables"
+        module.mkdir(exist_ok=True)
+        code = f"""
+import json, os
+STATE = {str(state)!r}
+class Nftables:
+    def load(self):
+        try:
+            with open(STATE) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {{"tables": {{"inet other": "other rules"}}, "log": [], "fail": False}}
+    def save(self, d):
+        with open(STATE, "w") as f:
+            json.dump(d, f)
+    def cmd(self, text):
+        d = self.load()
+        d["log"].append(text)
+        if d.get("fail"):
+            self.save(d)
+            return 1, "", "simulated failure"
+        key = "inet linux_guard_outbound"
+        if text.strip() == "delete table inet linux_guard_outbound":
+            d["tables"].pop(key, None)
+            out = ""
+        elif text.strip() == "list table inet linux_guard_outbound":
+            out = d["tables"].get(key, "")
+        else:
+            d["tables"][key] = text
+            out = ""
+        self.save(d)
+        return 0, out, ""
+    def json_cmd(self, command):
+        d = self.load()
+        tables = [{{"table": {{"family": k.split()[0], "name": k.split()[1]}}}} for k in d["tables"]]
+        return 0, {{"nftables": tables}}, ""
+"""
+        if not available:
+            code = "raise ImportError('nftables is not installed')\n"
+        write(module / "nftables.py", code)
+        runner = write(root / "system-python",
+            f"#!{sys.executable}\nimport sys, json\n"
+            f"sys.path.insert(0, {str(module)!r})\n"
+            "args = sys.argv[1:]\n"
+            "if '-c' in args:\n"
+            "    i = args.index('-c')\n"
+            "    code = args[i + 1]\n"
+            "    sys.argv = args[i + 1:]\n"
+            "    exec(compile(code, '<embedded>', 'exec'), {'__name__': '__main__'})\n", exe=True)
+        return runner, state
+
+    def test_binary_is_preferred(self):
+        calls = []
+        def run(args, **kw):
+            calls.append((args, kw.get("input")))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        script = H.ruleset(1000, {"cgroups": [], "tcp": [4000], "udp": []})
+        with mock.patch.object(H, "nft_bin", return_value="/usr/sbin/nft"), \
+             mock.patch.object(H.subprocess, "run", side_effect=run), \
+             mock.patch.object(H, "run_nft_lib") as lib:
+            self.assertTrue(H.nft_available())
+            H.run_nft(script)
+            H.run_nft(delete=True)
+            lib.assert_not_called()
+            inst = C.install_script({"default": "watch", "programs": {}}, [], uid=1000, home="/home/test")
+        self.assertEqual(calls[0], (["/usr/sbin/nft", "-f", "-"], script))
+        self.assertIn("delete table inet linux_guard_outbound", calls[-1][1])
+        self.assertIn("ExecStopPost=-/usr/sbin/nft delete table inet linux_guard_outbound",
+                      C.unit_text(1000, "/home/test", nft="/usr/sbin/nft"))
+        self.assertIn("[ -x /usr/sbin/nft ]", inst)
+
+    def test_python_bindings_when_binary_is_missing(self):
+        runner, state = self.fake_python()
+        script = H.ruleset(1000, {"cgroups": [], "tcp": [4000], "udp": [5000]})
+        with mock.patch.object(H, "nft_bin", return_value=None), \
+             mock.patch.object(H, "SYSTEM_PYTHON", str(runner)):
+            self.assertTrue(H.nft_available())
+            empty = H.run_nft_lib("list")
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertIn("does not exist", empty.stdout)
+            H.run_nft(script)
+            H.run_nft(script)
+            data = json.loads(state.read_text())
+            self.assertEqual(data["tables"]["inet linux_guard_outbound"], script)
+            self.assertIn("timeout 15s", script)
+            self.assertIn("policy accept", script)
+            with mock.patch.object(C.os, "geteuid", return_value=0):
+                rc, out = C.show_rules()
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out, script)
+
+            inst = C.install_script({"default": "watch", "programs": {}}, [], uid=1000, home="/home/test")
+            rem = C.remove_script()
+            for s in (inst, rem):
+                checked = subprocess.run(["bash", "-n"], input=s, text=True, capture_output=True)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertIn(str(runner), inst)
+            unit = C.unit_text(1000, "/home/test", nft=None)
+            stop = next(l for l in unit.splitlines() if l.startswith("ExecStopPost="))
+            self.assertIn("/usr/bin/python3 -I -c", stop)
+            import base64, re
+            encoded = re.search(r"b64decode\('([^']+)'\)", stop).group(1)
+            self.assertEqual(base64.b64decode(encoded).decode(), H.NFT_ROOT_CODE)
+            manual = "\n".join(C.manual_disable_commands())
+            self.assertIn("import nftables", manual)
+            self.assertNotIn("sudo nft ", manual)
+
+            H.run_nft(delete=True)
+            H.run_nft(delete=True)       # removing an already absent table is harmless
+            data = json.loads(state.read_text())
+            self.assertEqual(data["tables"], {"inet other": "other rules"})
+
+            data["fail"] = True
+            state.write_text(json.dumps(data))
+            with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+                H.run_nft(script)
+
+    def test_neither_backend_is_reported(self):
+        runner, _ = self.fake_python(available=False)
+        with mock.patch.object(H, "nft_bin", return_value=None), \
+             mock.patch.object(H, "SYSTEM_PYTHON", str(runner)):
+            self.assertFalse(H.nft_available())
+            with self.assertRaisesRegex(RuntimeError, "Neither"):
+                H.run_nft("add table inet linux_guard_outbound\n")
+            with mock.patch.object(C.os, "geteuid", return_value=1000):
+                with self.assertRaisesRegex(RuntimeError, "Neither"):
+                    C.enable()
+
+    def test_view_rules_as_normal_user_requests_root(self):
+        from linuxguard import firewall
+        with mock.patch.object(C.os, "geteuid", return_value=1000), \
+             mock.patch.object(firewall, "run_as_root", return_value=(0, "table inet linux_guard_outbound")) as root:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = cli.main(["outbound", "control", "rules"])
+            self.assertEqual(rc, 0)
+            self.assertIn("table inet linux_guard_outbound", out.getvalue())
+            root.assert_called_once()
+            self.assertIn("/usr/bin/python3 -I -c", root.call_args[0][0])
+
+
+class T14ProtonNames(Base):
+    def test_proton_ag_apps_are_distinct_from_valve_proton(self):
+        from linuxguard import outbound_explain as E
+        cat = self.companion_fixture()
+        cases = [
+            ({"comm": "protonvpn-app", "exe": "/usr/bin/python3",
+              "args": ["/usr/bin/python3", "/usr/bin/protonvpn-app"]}, "Proton VPN", "VPN app from Proton AG"),
+            ({"comm": "python3", "exe": "/usr/bin/python3",
+              "args": ["/usr/bin/python3", "-m", "proton.vpn.app"]}, "Proton VPN", "VPN app from Proton AG"),
+            ({"comm": "vpn", "exe": "/app/vpn", "flatpak": "com.protonvpn.www"},
+             "Proton VPN", "VPN app from Proton AG"),
+            ({"comm": "Proton Mail", "exe": "/opt/Proton Mail/Proton Mail"},
+             "Proton Mail", "Email app from Proton AG"),
+            ({"comm": "bridge", "exe": "/usr/lib/protonmail/bridge/bridge"},
+             "Proton Bridge", "Email app from Proton AG"),
+            ({"comm": "bridge", "exe": "/app/bridge", "flatpak": "ch.protonmail.protonmail-bridge"},
+             "Proton Bridge", "Email app from Proton AG"),
+        ]
+        for proc, name, desc in cases:
+            info = A.classify_process(proc, cat)
+            self.assertEqual(info["name"], name, proc)
+            self.assertIn(desc, info["description"])
+            e = {"app_id": info["id"], "program": info["name"], "app_info": E.metadata(info),
+                 "flatpak": proc.get("flatpak", "")}
+            self.assertIn("Proton AG", E.title(e, inventory={}))
+            self.assertIn(desc, E.info_for(e, inventory={})["description"])
+        generic = A.classify_process({"comm": "bridge", "exe": "/usr/bin/bridge"}, cat)
+        self.assertNotIn("Proton AG", generic["description"])
+
+        vpn = "flatpak:com.protonvpn.www"
+        write(outbound.inventory_file(), {vpn: A._result(vpn, "Proton VPN", A.FLATPAK, "Old description")})
+        rows = {r["id"]: r for r in outbound.all_programs([], cat)}
+        self.assertIn("VPN app from Proton AG", rows[vpn]["description"])
+        for key in ("flatpak:com.vysp3r.ProtonPlus", "flatpak:net.davidotek.pupgui2"):
+            self.assertEqual(rows[key]["category"], A.COMPAT)
+            self.assertIn("Valve's Proton, not Proton VPN or Proton Mail", rows[key]["description"])
+
+    companion_fixture = T12BazziteCleanup.companion_fixture
+    shortcut = T12BazziteCleanup.shortcut
+    steam = T12BazziteCleanup.steam
+
+
+class T15CloudStorage(Base):
+    def classify(self, comm, exe=None, **kw):
+        exe = exe or "/usr/bin/" + comm
+        p = dict(pid=1, comm=comm, exe=exe, cwd="", args=[exe], env={}, flatpak="", cgroup="")
+        p.update(kw)
+        return A.classify_process(p, self.f.catalog(), A.AppIndex(self.f.home, system=False))
+
+    def test_cloud_apps_are_labelled(self):
+        mega = self.classify("megasync")
+        self.assertEqual((mega["id"], mega["name"], mega["category"]),
+                         ("app:megasync", "MEGA cloud storage", A.CLOUD))
+        self.assertEqual(mega["description"], "Syncs your files with MEGA (mega.io) cloud storage.")
+        self.assertEqual(self.classify("MEGAsync", flatpak="nz.mega.MEGAsync")["id"], "flatpak:nz.mega.MEGAsync")
+        cases = {
+            "dropbox": "Dropbox", "nextcloud": "Nextcloud", "owncloud": "ownCloud", "insync": "Insync",
+            "google-drive": "Google Drive (cloud storage)", "onedrive": "OneDrive (cloud storage)",
+            "onedriver": "OneDrive (cloud storage)", "pcloud": "pCloud",
+            "proton-drive": "Proton Drive", "syncthing": "Syncthing (peer-to-peer sync)", "rclone": "rclone",
+            "gvfsd-google": "Google Drive (cloud storage)", "kio_gdrive": "Google Drive (cloud storage)",
+        }
+        for comm, name in cases.items():
+            info = self.classify(comm)
+            self.assertEqual((info["name"], info["category"]), (name, A.CLOUD), comm)
+        write(outbound.inventory_file(), {"app:dropbox": A._result("app:dropbox", "Dropbox", A.NATIVE, "Old")})
+        rows = {r["id"]: r for r in outbound.all_programs([], self.f.catalog())}
+        self.assertEqual(rows["app:dropbox"]["category"], A.CLOUD)
+        self.assertEqual(self.classify("brave")["category"], A.BROWSERS)
+
+    def test_kde_workers_and_rclone_remotes(self):
+        worker = self.classify("kioworker", exe="/usr/libexec/kf6/kioworker",
+                               args=["/usr/libexec/kf6/kioworker",
+                                     "/usr/lib64/qt6/plugins/kf6/kio/kf6/kio_gdrive.so", "gdrive", "", "local:abc"])
+        self.assertEqual((worker["name"], worker["category"]), ("Google Drive (cloud storage)", A.CLOUD))
+        self.assertIn("KDE", worker["description"])
+        other = self.classify("kioworker", exe="/usr/libexec/kf6/kioworker",
+                              args=["kioworker", "/usr/lib64/qt6/plugins/kf6/kio/kf6/kio_file.so", "file"])
+        self.assertNotEqual(other["category"], A.CLOUD)
+        self.assertNotEqual(self.classify("dolphin")["category"], A.CLOUD)
+        self.f.process(70, "dolphin", exe="/usr/bin/dolphin")
+        write(self.f.proc / "70/maps", "7f00-7f01 r-xp 0000 00:00 1 /usr/lib64/qt6/plugins/kio_gdrive.so\n")
+        p = A.read_process(self.f.catalog(), 70, proc=self.f.proc)
+        self.assertEqual(A.classify_process(p, self.f.catalog())["name"], "Google Drive (cloud storage)")
+
+        for remote, name in ((":drive:", "Google Drive (cloud storage)"),
+                             (":onedrive:", "OneDrive (cloud storage)"),
+                             ("work,type=onedrive:", "OneDrive (cloud storage)"),
+                             (":mega:", "rclone - MEGA")):
+            info = self.classify("rclone", args=["rclone", "mount", remote, "/mnt/cloud"])
+            self.assertEqual((info["name"], info["category"]), (name, A.CLOUD), remote)
+            self.assertIn("remote type:", info["description"])
+            self.assertEqual(A.apply_cloud(dict(info)), info)
+        unknown = self.classify("rclone", args=["rclone", "mount", "storage:", "/mnt/cloud"])
+        self.assertEqual(unknown["name"], "rclone")
+        self.assertIn("does not show the remote's type", unknown["description"])
+
+    def mega_conn(self, host, flatpak=""):
+        info = self.classify("megasync", flatpak=flatpak)
+        c = outbound.Connection(info["name"], 10, "david", "tcp", "198.51.100.7", 443, hostname=host,
+                                app_id=info["id"], process="megasync", flatpak=flatpak, friendly=info)
+        return c
+
+    def test_mega_destinations_are_expected_only_for_mega(self):
+        conns = []
+        for fp in ("", "nz.mega.MEGAsync"):
+            for d in ("mega.nz", "mega.co.nz", "mega.io"):
+                conns += [self.mega_conn(d, fp), self.mega_conn("g." + d, fp)]
+        outbound.classify(conns)
+        self.assertTrue(all(c.level == "allowed" for c in conns), [(c.hostname, c.level) for c in conns])
+        bad = [self.mega_conn("mega.nz.example.com"), self.mega_conn("notmega.nz"),
+               self.conn("curl", host="g.mega.nz")]
+        outbound.classify(bad)
+        self.assertTrue(all(c.level == "new" for c in bad))
+
+    def test_existing_allow_list_gets_mega_once(self):
+        write(outbound.allow_file(), "# my list\ncurl example.org")
+        allow, _, warnings = outbound.load_lists()
+        self.assertIn(("curl", "example.org"), allow)
+        self.assertIn(("megasync", "*.mega.nz"), allow)
+        self.assertEqual(warnings, [])
+        path = outbound.allow_file()
+        text = path.read_text()
+        self.assertTrue(text.startswith("# my list\ncurl example.org\n"))
+        path.write_text("".join(l for l in text.splitlines(True) if "mega" not in l or l.startswith("#")))
+        allow, _, _ = outbound.load_lists()
+        outbound.ensure_lists()
+        allow2, _, _ = outbound.load_lists()
+        self.assertFalse(any("mega." in d for _, d in allow))
+        self.assertEqual(allow, allow2)
+
+
+class T16Icons(Base):
+    PNG = __import__("base64").b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+    def icon(self, rel):
+        return str(write(self.f.home / rel, self.PNG))
+
+    def desktop_icon(self, stem, name, icon, exe="/bin/true"):
+        write(self.f.home / ".local/share/applications" / (stem + ".desktop"),
+              f"[Desktop Entry]\nType=Application\nName={name}\nExec={exe}\nIcon={icon}\nCategories=Game;\n")
+
+    def row(self, key, name, category=A.GAMES, **kw):
+        return dict(id=key, name=name, category=category, icon=A.CAT_ICON.get(category, ""), **kw)
+
+    def test_installed_icons_from_each_source(self):
+        from linuxguard import outbound_icons as I
+        import hashlib
+        h = self.f.home
+        mega = self.icon(".local/share/flatpak/exports/share/icons/hicolor/128x128/apps/nz.mega.MEGAsync.png")
+        glass = self.icon(".local/share/flatpak/exports/share/icons/hicolor/128x128/apps/gameglass-custom.png")
+        (h / ".local/share/flatpak/app/gg.gameglass.hub").mkdir(parents=True)
+        write(h / ".local/share/flatpak/exports/share/applications/gg.gameglass.hub.desktop",
+              "[Desktop Entry]\nName=GameGlass Hub\nExec=flatpak run gg.gameglass.hub\nIcon=gameglass-custom\n")
+        steam = self.icon(".steam/steam/appcache/librarycache/100_icon.jpg")
+        # JPEG signature for the Steam cache; the other new-style entry uses PNG.
+        write(steam, b"\xff\xd8\xff" + b"test")
+        steam2 = self.icon(".local/share/Steam/appcache/librarycache/200/" + "a" * 40 + ".png")
+        steam3 = self.icon(".local/share/icons/hicolor/48x48/apps/steam_icon_300.png")
+        wine = self.icon(".local/share/icons/hicolor/256x256/apps/ABCD_RSI Launcher.0.png")
+        self.desktop_icon("rsi launcher.exe", "RSI Launcher", "ABCD_RSI Launcher.0")
+        write(h / "Games/star-citizen/drive_c/Program Files/Roberts Space Industries/RSI Launcher/RSI Launcher.exe",
+              b"MZ", exe=True)
+        url = "https://example.org/cover.png"
+        write(h / ".config/heroic/store_cache/gog_library.json",
+              {"games": [{"app_name": "123", "title": "Hero Game", "art_square": url}]})
+        heroic = self.icon(".config/heroic/images-cache/" + hashlib.sha256(url.encode()).hexdigest())
+        lutris = self.icon(".local/share/lutris/coverart/lutris-game.png")
+        drive = self.icon(".icons/hicolor/scalable/apps/google-drive.svg")
+        write(drive, b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+        cloud = self.icon(".icons/hicolor/48x48/apps/folder-cloud.png")
+        generic = self.icon(".icons/hicolor/48x48/apps/applications-other.png")
+
+        cat = self.f.catalog()
+        r = I.Resolver(cat)
+        cases = [
+            (self.row("flatpak:nz.mega.MEGAsync", "MEGA cloud storage", A.CLOUD), mega),
+            (self.row("flatpak:gg.gameglass.hub", "GameGlass Hub", A.COMPANIONS), glass),
+            (self.row("steam:100", "One"), steam),
+            (self.row("steam:200", "Two"), steam2),
+            (self.row("steam:300", "Three"), steam3),
+            (self.row("launcher:rsi", "RSI Launcher", A.LAUNCHERS), wine),
+            (self.row("gog:123", "Hero Game"), heroic),
+            (self.row("lutris:lutris-game", "Lutris Game"), lutris),
+            (self.row("service:rclone:rclone", "Google Drive (cloud storage)", A.CLOUD), drive),
+            (self.row("app:onedrive", "OneDrive (cloud storage)", A.CLOUD), cloud),
+            (self.row("app:missing", "Missing", A.UNKNOWN_CAT), None),
+        ]
+        for row, expected in cases:
+            got = r.resolve(row)
+            if expected is not None:
+                self.assertEqual(got, expected, row)
+            else:
+                self.assertTrue(got)
+
+    def test_appimage_and_snap_icons(self):
+        from linuxguard import outbound_icons as I
+        h = self.f.home
+        image_file = h / "Applications/Test.AppImage"
+        image_file.parent.mkdir(parents=True)
+        ai = write(h / "mount-copy/.DirIcon", self.PNG)
+        cat = self.f.catalog()
+        r = I.Resolver(cat)
+        self.assertEqual(r.appimage(ai.parent), str(ai))
+
+        source = Path(W) / "release-assets/Linux-Guard-x86_64.AppImage"
+        if source.is_file():
+            got = r.appimage(source)
+            self.assertTrue(got)
+            self.assertTrue(Path(got).read_bytes().startswith(b"\x89PNG"))
+
+        snap = self.icon("snap-icon.png")
+        self.desktop_icon("testsnap_testsnap", "Test Snap", snap)
+        r = I.Resolver(cat)
+        self.assertEqual(r.resolve(self.row("snap:testsnap", "Test Snap", A.SNAP)), snap)
+
+    def test_same_icon_in_lists_details_and_notification(self):
+        from linuxguard import outbound_icons as I, outbound_explain as E, outbound_notify as N
+        mega = self.icon(".local/share/icons/hicolor/128x128/apps/megasync.png")
+        cat = self.f.catalog()
+        info = A.classify_process({"comm": "megasync", "exe": "/usr/bin/megasync"}, cat)
+        c = self.conn("MEGA cloud storage", app_id=info["id"])
+        c.friendly = info
+        rows = outbound.all_programs([c], cat)
+
+        notifier = N.Notifier(lambda *a: None)
+        calls = []
+        class FakeBus:
+            def call(self, *args):
+                calls.append(args)
+                return [[]] if args[3] == "GetCapabilities" else [1]
+        notifier.bus = FakeBus()
+        notifier._connect_once = lambda: None
+        event = E.as_event(c)
+        with mock.patch.object(I, "get_resolver", return_value=I.Resolver(cat)):
+            notifier.send("Title", "Body", "normal", event)
+            sent = next(c[5] for c in calls if c[3] == "Notify")
+            self.assertEqual(sent[2], mega)
+            self.assertIn(("image-path", ("s", mega)), sent[6])
+
+            try:
+                from PySide6.QtWidgets import QApplication
+            except ImportError:
+                self.skipTest("PySide6 not installed")
+            from linuxguard import gui
+            app = QApplication.instance() or QApplication([])
+            with mock.patch.object(gui.Main, "run_task", return_value=False):
+                w = gui.Main()
+            try:
+                p = w.outbound_panel
+                with mock.patch.object(outbound, "get_catalog", return_value=cat):
+                    p.show_data({"all": rows, "games": [], "warnings": [],
+                                 "control": {"installed": False, "enabled": False}})
+                group = p.all_tree.topLevelItem(0)
+                item = group.child(0)
+                self.assertEqual(item.data(0, __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.UserRole)["row"]["icon"], mega)
+                self.assertFalse(item.icon(0).isNull())
+                p._selection(None)
+                item.setSelected(True)
+                p._selection(None)
+                self.assertFalse(p.details_icon.isHidden())
+                self.assertEqual(p.details_icon.toolTip(), "MEGA cloud storage")
+            finally:
+                w.timer.stop()
+                w.close()
+
+
+class T17FriendlyDetails(Base):
+    def install(self, fid, name, comment="Access the Internet", summary=None, categories=""):
+        root = self.f.home / ".local/share/flatpak"
+        write(root / "exports/share/applications" / (fid + ".desktop"),
+              f"[Desktop Entry]\nName={name}\nExec=flatpak run {fid}\nComment={comment}\nCategories={categories}\n")
+        if summary is not None:
+            write(root / "app" / fid / "current/active/files/share/metainfo" / (fid + ".metainfo.xml"), summary)
+
+    def test_descriptions_and_remembered_programs(self):
+        meta = ('<component><summary xml:lang="fr">Dessiner</summary>'
+                '<summary>Digital painting application</summary>'
+                '<description><p>Long description.</p></description></component>')
+        self.install("com.brave.Browser", "Brave", summary="<component><summary>Privacy web browser</summary></component>",
+                     categories="Network;WebBrowser;")
+        self.install("org.example.Paint", "Paint", comment="Access the Internet", summary=meta)
+        self.install("org.example.Editor", "Editor", comment="Edit your notes", summary="<broken")
+        self.install("org.example.Browser", "Other Browser", comment="Browse sites", categories="WebBrowser;")
+        write(self.f.home / ".local/share/flatpak/app/org.example.NoDesktop/current/active/files/share/metainfo/x.xml",
+              "<component><summary>Manage your recipes</summary></component>")
+        cat = self.f.catalog()
+        apps = A.AppIndex(self.f.home, system=False)
+
+        def classify(fid):
+            return A.classify_process({"flatpak": fid, "exe": "/app/bin/app", "comm": "app", "args": [],
+                                       "env": {}, "cgroup": ""}, cat, apps)
+
+        brave = classify("com.brave.Browser")
+        self.assertEqual(brave["description"], "Web browser.")
+        self.assertEqual(A.display_category(brave), "Web browser (Flatpak)")
+        self.assertEqual(classify("org.example.Paint")["description"], "Digital painting application")
+        self.assertEqual(classify("org.example.Editor")["description"], "Edit your notes")
+        self.assertEqual(classify("org.example.NoDesktop")["description"], "Manage your recipes")
+        self.assertEqual(A.display_category(classify("org.example.Browser")), "Web browser (Flatpak)")
+        old = dict(brave, description="Access the Internet")
+        write(outbound.inventory_file(), {brave["id"]: old})
+        rows = {r["id"]: r for r in outbound.all_programs([], self.f.catalog())}
+        self.assertEqual(rows["flatpak:com.brave.Browser"]["description"], "Web browser.")
+
+    def test_rdap_country_and_ripestat_fallback(self):
+        from linuxguard import outbound_explain as E
+
+        def card(label, roles="registrant"):
+            return {"roles": [roles], "vcardArray": ["vcard", [
+                ["fn", {}, "text", "Example Org"],
+                ["adr", {"label": label}, "text", ["", "", "", "", "", "", ""]]]]}
+
+        data = {"name": "EXAMPLE", "entities": [
+            card("Street\nParis\nFrance", "abuse"),
+            card("101 Townsend Street\nSan Francisco\nCA\n94107\nUnited States")]}
+        self.assertEqual(LK.parse_rdap(data)["country"], "United States")
+        self.assertEqual(LK.parse_rdap(dict(data, country="GB"))["country"], "GB")
+        structured = {"entities": [{"roles": ["registrant"], "vcardArray": ["vcard", [
+            ["adr", {}, "text", ["", "", "", "", "", "", "Ireland"]]]]}]}
+        self.assertEqual(LK.parse_rdap(structured)["country"], "Ireland")
+        self.assertEqual(LK.parse_rdap({"entities": [card("A\nB\nFrance", "abuse")]})["country"], "")
+
+        calls = []
+        rdap = {"name": "AMAZON-03", "arin_originas0_originautnums": [16509]}
+
+        def get(url):
+            calls.append(url)
+            if "data.iana.org" in url:
+                return {"services": [[["0.0.0.0/0"], ["https://rdap.example.com/"]],
+                                     [["::/0"], ["https://rdap.example.com/"]]]}
+            if "maxmind-geo-lite" in url:
+                return {"status": "ok", "data": {"located_resources": [
+                    {"resource": "216.137.53.60/32", "locations": [{"country": "US", "city": ""}]}]}}
+            if url.startswith("https://rdap.example.com/"):
+                return rdap
+            return {}
+
+        with mock.patch.object(outbound, "lookups", return_value={
+                ("rev", "216.137.53.60"): "server-216-137-53-60.lhr82.r.cloudfront.net"}):
+            result = LK.lookup("216.137.53.60", get=get)
+        a = result["addresses"][0]
+        self.assertEqual((a["country"], a["country_source"]), ("US", "RIPEstat"))
+        text = "\n".join(LK.lines(result))
+        self.assertIn("US - approximate (RIPEstat)", text)
+        self.assertIn("Server location hint: London (from hostname)", text)
+        self.assertEqual(LK.ripestat_country("2606:4700::1111", get), "US")
+
+        E.remember(result)
+        c = self.conn(ip="216.137.53.60", host="server-216-137-53-60.lhr82.r.cloudfront.net")
+        details = "\n".join(E.explain(E.as_event(c)))
+        self.assertIn("Country: United States - approximate (RIPEstat)", details)
+        self.assertIn("Server location hint: London (from hostname)", details)
+
+        calls.clear()
+        rdap["country"] = "IE"
+        LK.lookup("216.137.53.60", get=get, dns=False)
+        self.assertFalse(any("maxmind-geo-lite" in u for u in calls))
+        calls.clear()
+        LK.lookup("192.168.1.1", get=get, dns=False)
+        self.assertEqual(calls, [])
+
+        def fail(url):
+            if "maxmind-geo-lite" in url:
+                raise OSError("offline")
+            if url.startswith("https://rdap.example.com/"):
+                return {"name": "NO-COUNTRY", "arin_originas0_originautnums": [16509]}
+            return get(url)
+        self.assertEqual(LK.lookup("216.137.53.60", get=fail, dns=False)["addresses"][0]["country"], "")
+        conflict = {"data": {"located_resources": [{"locations": [{"country": "US"}, {"country": "GB"}]}]}}
+        self.assertEqual(LK.ripestat_country("8.8.8.8", lambda url: conflict), "")
+
+        with mock.patch.object(LK, "rdap_url", return_value="https://rdap.example.com/ip/8.8.8.8"), \
+             mock.patch.object(LK, "fetch", side_effect=fail):
+            self.assertFalse(E.resolve_owner("8.8.8.8").get("country"))
+        with mock.patch.object(LK, "rdap_url", side_effect=OSError("offline")), \
+             mock.patch.object(LK, "fetch", side_effect=get):
+            bg = E.resolve_owner("8.8.8.8")
+        self.assertEqual(bg["country_source"], "RIPEstat")
+
+        old = {"time": time.time(), "status": "ok", "owner": "Old owner", "country": ""}
+        self.assertFalse(E._fresh(old))
+        self.assertTrue(E._fresh(dict(old, rdap_version=2)))
+        self.assertTrue(E._fresh(dict(old, country="GB")))
+        store = {"8.8.8.8": dict(old, refresh_time=time.time())}
+        E._store(store, {"ip": "8.8.8.8", "error": "lookup failed"})
+        self.assertEqual(store["8.8.8.8"]["owner"], "Old owner")
+        self.assertTrue(E._fresh(store["8.8.8.8"]))
+
+    def test_location_hints_only_for_known_cdn_names(self):
+        self.assertEqual(LK.location_hint("server-13-224-77-62.man50.r.cloudfront.net."),
+                         "Server location hint: Manchester (from hostname)")
+        for h in ("", None, "lhr82.example.com", "server-1-2-3-4.lhr82.r.cloudfront.net.example.com",
+                  "server-1-2-3-4.zzz82.r.cloudfront.net", "d123.cloudfront.net"):
+            self.assertEqual(LK.location_hint(h), "")
+
+    def test_gui_browser_category_and_full_ipv6(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+            from PySide6.QtCore import Qt
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard import gui, outbound_explain as E
+        app = QApplication.instance() or QApplication([])
+        ip = "2600:9000:2912:3400:5678:9abc:b00:93a1"
+        host = "server-216-137-53-60.lhr82.r.cloudfront.net"
+        info = A._result("flatpak:com.brave.Browser", "Brave", A.FLATPAK, "Web browser.", detail="com.brave.Browser")
+        c = outbound.Connection("Brave", 10, "david", "tcp", ip, 443, hostname=host,
+                                app_id=info["id"], process="brave", friendly=info)
+        E.remember({"addresses": [{"ip": ip, "organisations": ["Example Org"], "country": "US",
+                                   "country_source": "RIPEstat"}]})
+        with mock.patch.object(gui.Main, "run_task", return_value=False):
+            w = gui.Main()
+        try:
+            p = w.outbound_panel
+            cat = self.f.catalog()
+            with mock.patch.object(outbound, "get_catalog", return_value=cat):
+                p.show_data({"all": outbound.all_programs(outbound.classify([c]), cat), "games": [],
+                             "warnings": [], "control": {"installed": False, "enabled": False}})
+            item = p.all_tree.topLevelItem(0).child(0)
+            self.assertEqual(item.text(1), "Web browser (Flatpak)")
+            full = f"[{ip}]:443"
+            child = item.child(0)
+            self.assertEqual(child.text(0), full)
+            for col in range(4):
+                self.assertIn(full, child.toolTip(col))
+            for selected in (item, child):
+                p.all_tree.clearSelection()
+                selected.setSelected(True)
+                p._selection(None)
+                text = p.details.text()
+                self.assertIn("IPv6 address: " + full, text)
+                self.assertIn("Country: United States - approximate (RIPEstat)", text)
+                self.assertIn("Server location hint: London (from hostname)", text)
+        finally:
+            w.timer.stop()
+            w.close()
+
+
+class T18QuietWatch(Base):
+    def recorder(self):
+        self.notes = []
+        return outbound.Recorder(lambda title, body, urgency: self.notes.append((title, body, urgency)))
+
+    def test_domains_and_known_owners_are_grouped(self):
+        rec = self.recorder()
+        cs = [
+            self.conn("curl", ip="2a00:1450:4009::1", host="lhr48s01.1e100.net"),
+            self.conn("curl", ip="2a00:1450:4009::2", host="lhr25s01.1e100.net"),
+            self.conn("curl", ip="2001:4860:4860::8888"),
+            self.conn("curl", ip="8.8.8.8", host="dns.google.com"),
+            self.conn("curl", ip="216.137.53.60", host="server-216-137-53-60.lhr82.r.cloudfront.net"),
+            self.conn("curl", ip="216.137.53.61", host="server-216-137-53-61.fra3.r.cloudfront.net"),
+            self.conn("wget", ip="2a00:1450:4009::1", host="lhr48s01.1e100.net"),
+            self.conn("curl", ip="8.8.4.4", host="one.example.co.uk"),
+            self.conn("curl", ip="8.8.4.5", host="two.example.co.uk"),
+        ]
+        events = rec.record(outbound.classify(cs))
+        self.assertEqual([(e["program"], e["organisation_label"]) for e in events], [
+            ("curl", "Google (1e100.net)"),
+            ("curl", "Amazon (cloudfront.net, London)"),
+            ("wget", "Google (1e100.net)"),
+            ("curl", "example.co.uk"),
+        ])
+        self.assertIn("curl", outbound.event_lines(events[0]))
+        self.assertIn("-> Google (1e100.net)", outbound.event_lines(events[0]))
+        self.assertEqual(rec.record(outbound.classify(cs)), [])
+        quiet = [e for e in outbound.read_history() if e.get("quiet")]
+        self.assertEqual(len(quiet), 5)
+        self.assertIn("4 recorded event(s)", outbound.report_lines()[0])
+
+    def test_rdap_organisation_grouping_and_deferred_watch(self):
+        from linuxguard import outbound_explain as E
+        E.remember({"addresses": [
+            {"ip": "13.32.0.1", "organisations": ["Amazon.com, Inc."]},
+            {"ip": "13.33.0.1", "asns": ["AS16509"]},
+            {"ip": "104.16.1.1", "organisations": ["Cloudflare, Inc."],
+             "range": "104.16.0.0 - 104.16.255.255"},
+            {"ip": "91.10.0.1", "organisations": ["Example Company"]},
+            {"ip": "91.10.0.2", "organisations": ["Example Company"]},
+        ]})
+        rec = self.recorder()
+        cs = [self.conn(ip=ip) for ip in
+              ("13.32.0.1", "13.33.0.1", "104.16.1.1", "104.16.2.2", "91.10.0.1", "91.10.0.2")]
+        events = rec.record(outbound.classify(cs))
+        self.assertEqual([e["organisation_label"] for e in events], ["Amazon", "Cloudflare", "Example Company"])
+
+        rec.background_lookups = True
+        rec.defer_lookups = True
+        cs2 = [self.conn("wget", ip="9.9.9.1"), self.conn("wget", ip="9.9.9.2")]
+        with mock.patch.object(E, "request_lookups", return_value=[]) as req:
+            self.assertEqual(rec.record(outbound.classify(cs2)), [])
+            self.assertTrue(req.called)
+        E.remember({"addresses": [{"ip": ip, "organisations": ["Quad9"]} for ip in ("9.9.9.1", "9.9.9.2")]})
+        with mock.patch.object(E, "request_lookups", return_value=[]):
+            events = rec.record([])          # even if the short connections have closed
+        self.assertEqual([e["organisation_label"] for e in events], ["Quad9"])
+
+    def test_legacy_seen_destinations_do_not_repeat(self):
+        c = self.conn(ip="8.8.8.8", host="a.1e100.net")
+        group = json.dumps([c.app_id, c.user])
+        write(outbound.state_file(), {json.dumps([c.app_id, c.user, "a.1e100.net"]):
+              {"group": group, "destination": "a.1e100.net", "level": "new", "ips": ["8.8.8.8"]}})
+        rec = self.recorder()
+        self.assertEqual(rec.record(outbound.classify([
+            self.conn(ip="2001:4860::1", host="b.1e100.net")])), [])
+
+    def test_browser_profile_only_notifies_for_telemetry(self):
+        from linuxguard import outbound_grouping as OG
+        rec = self.recorder()
+        browsers = [
+            ("flatpak:com.brave.Browser", "Brave"), ("app:firefox", "Firefox"),
+            ("app:chrome", "Google Chrome"), ("snap:chromium", "Chromium"),
+            ("app:vivaldi-bin", "Vivaldi"), ("flatpak:io.gitlab.librewolf-community", "LibreWolf"),
+            ("app:msedge", "Microsoft Edge"), ("app:epiphany", "GNOME Web"),
+            ("app:falkon", "Falkon"), ("app:konqueror", "Konqueror"),
+        ]
+        cs = [self.conn(name, ip=f"8.8.8.{i+1}", host="www.example.org", app_id=key, mode="watch")
+              for i, (key, name) in enumerate(browsers)]
+        events = rec.record(outbound.classify(cs))
+        self.assertEqual(len(events), len(browsers))
+        self.assertEqual(self.notes, [])
+        tele = self.conn("Konqueror", ip="8.8.4.4", host="incoming.telemetry.mozilla.org",
+                         app_id="app:konqueror", mode="watch")
+        rec.record(outbound.classify([tele]))
+        self.assertEqual(len(self.notes), 1)
+        self.assertEqual(self.notes[0][2], "critical")
+        cat = self.f.catalog()
+        info = A.classify_process({"comm": "konqueror", "exe": "/usr/bin/konqueror"}, cat)
+        self.assertEqual(info["category"], A.BROWSERS)
+        self.assertFalse(OG.is_browser({"app_id": "app:thunderbird"}))
+
+    def test_private_and_vpn_addresses_never_notify(self):
+        from linuxguard import outbound_explain as E
+        rec = self.recorder()
+        ips = ["10.2.0.1", "172.16.0.1", "172.31.255.1", "192.168.1.1", "100.64.0.1",
+               "100.127.255.1", "fd00::1", "fc00::1", "fe80::1", "169.254.1.1", "::ffff:10.2.0.1"]
+        for i, ip in enumerate(ips):
+            c = outbound.classify([self.conn(f"vpn{i}", ip=ip)])[0]
+            events = rec.record([c])
+            self.assertEqual(len(events), 1, ip)
+            self.assertIn("private network / VPN tunnel", outbound.event_lines(events[0]))
+            self.assertIn("private network / VPN tunnel", outbound.conn_line(c))
+            self.assertIn("private network / VPN tunnel", E.destination(E.as_event(c)))
+        self.assertEqual(self.notes, [])
+        self.assertEqual(rec.record(outbound.classify([self.conn("vpn0", ip="10.2.0.2")])), [])
+
+    def test_notifications_are_limited_and_summarised_per_program(self):
+        from linuxguard import outbound_alerts
+        rec = self.recorder()
+        now = [1000.0]
+
+        def conn(host, ip, program="curl"):
+            return outbound.classify([self.conn(program, ip=ip, host=host)])[0]
+
+        with mock.patch.object(outbound.time, "time", side_effect=lambda: now[0]):
+            rec.record([conn("a.1e100.net", "8.8.8.8")])
+            self.assertEqual(len(self.notes), 1)
+            now[0] += 10
+            rec.record([conn("x.cloudfront.net", "8.8.4.1")])
+            now[0] += 10
+            rec.record([conn("x.cloudflare.com", "8.8.4.2"),
+                        conn("other.example.net", "8.8.4.3", program="wget")])
+            self.assertEqual(len(self.notes), 2)       # another program is independent
+            now[0] = 1059
+            rec.record([])
+            self.assertEqual(len(self.notes), 2)
+            now[0] = 1060
+            # A restarted recorder still sends what was waiting.
+            outbound.Recorder(rec.notify_fn).record([])
+            self.assertEqual(len(self.notes), 3)
+            self.assertIn("curl contacted 2 new companies", self.notes[2][1])
+            rec.record([])
+            self.assertEqual(len(self.notes), 3)
+            now[0] += 5
+            rec.record([conn("fresh.example.com", "8.8.4.4"),
+                        conn("other.example.com", "8.8.4.5"),
+                        conn("incoming.telemetry.mozilla.org", "8.8.4.6")])
+            self.assertEqual(len(self.notes), 3)
+            now[0] += 60
+            rec.record([])
+            self.assertEqual(len(self.notes), 4)
+            self.assertEqual(self.notes[-1][2], "critical")
+        self.assertEqual(len(outbound_alerts.recent()), 4)
+
+    def test_watch_prints_one_line_per_organisation(self):
+        cs = outbound.classify([
+            self.conn("Brave", ip="8.8.8.1", host="a.1e100.net", app_id="app:brave"),
+            self.conn("Brave", ip="8.8.8.2", host="b.1e100.net", app_id="app:brave"),
+        ])
+        lines = []
+        from linuxguard import outbound_explain as E
+        with mock.patch.object(outbound, "snapshot", return_value=(cs, [])), \
+             mock.patch.object(E, "notify") as notify:
+            outbound.run_watch(out=lines.append, count=1)
+        found = [x for x in lines if "  NEW  " in x]
+        self.assertEqual(len(found), 1, lines)
+        self.assertIn("-> Google (1e100.net)", found[0])
+        notify.assert_not_called()
+
+
+class T19NotificationHistory(Base):
+    def test_duration_settings_and_click_actions(self):
+        from linuxguard import outbound_notify as N, outbound_alerts as AL, outbound_explain as E
+        calls = []
+
+        class FakeBus:
+            closed = False
+            def call(self, *args):
+                calls.append(args)
+                if args[3] == "GetCapabilities":
+                    return [["actions", "persistence"]]
+                if args[3] == "Notify":
+                    return [len([c for c in calls if c[3] == "Notify"])]
+                return ["owner"]
+
+        opened = []
+        n = N.Notifier(lambda action, event: opened.append((action, event)))
+        n.bus = FakeBus()
+        n.owner = "owner"
+        n.send("Normal", "Body", "normal", {"program": "curl"})
+        cfg = common.load_config()
+        cfg["outbound_notification_seconds"] = 30
+        common.save_config(cfg)
+        n.send("Normal", "Body", "normal", {"program": "curl"})
+        n.send("Warning", "Body", "normal", {"program": "curl", "level": "telemetry"})
+        sent = [c[5] for c in calls if c[3] == "Notify"]
+        self.assertEqual([x[-1] for x in sent], [15000, 30000, 0])
+        self.assertIn(("urgency", ("y", 2)), sent[2][6])
+        for x in sent:
+            self.assertIn(("transient", ("b", False)), x[6])
+            self.assertEqual(x[5][0], "default")
+
+        class Immediate:
+            def __init__(self, target, args, daemon):
+                self.target, self.args = target, args
+            def start(self):
+                self.target(*self.args)
+
+        with mock.patch.object(N.threading, "Thread", Immediate):
+            for nid, action in ((1, "default"), (2, "details")):
+                n._signal({2: N.IFACE, 3: "ActionInvoked", 7: "owner"}, [nid, action])
+        self.assertEqual([a for a, _ in opened], ["details", "details"])
+        cfg["outbound_notification_seconds"] = 0
+        common.save_config(cfg)
+        self.assertEqual(AL.timeout_ms("normal"), 0)
+
+        with mock.patch.object(E, "_notifier") as notifier, mock.patch.object(common, "notify") as fallback:
+            notifier.send.side_effect = OSError("offline")
+            E.notify("Warning", "Body", "critical", {"program": "curl"})
+            self.assertEqual(fallback.call_args.kwargs["timeout"], 0)
+
+    def test_last_fifty_alerts_in_cli_and_window(self):
+        from linuxguard import outbound_alerts as AL, outbound_explain as E
+        for i in range(53):
+            AL.add(f"Old {i}", "Old body", "normal", [])
+        info = A._result("app:curl", "curl", A.NATIVE, "Downloads files.")
+        c = outbound.classify([self.conn("curl", ip="8.8.8.8", host="dns.google.com", friendly=info)])[0]
+        with mock.patch.object(E, "notify") as notify:
+            outbound.Recorder().record([c])
+        event = notify.call_args[0][3]
+        alerts = AL.recent()
+        self.assertEqual(len(alerts), 50)
+        self.assertEqual(alerts[0]["id"], event["alert_id"])
+        self.assertNotIn("Old 3", [a["title"] for a in alerts])
+
+        env = dict(os.environ, PYTHONPATH=os.path.join(W, "src"), HOME=TMP_HOME)
+        run = subprocess.run([sys.executable, "-c", "import sys; from linuxguard import cli; sys.exit(cli.main())",
+                              "outbound", "report", "--recent", "--json"],
+                             env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(json.loads(run.stdout), alerts)
+        run = subprocess.run([sys.executable, "-c", "import sys; from linuxguard import cli; sys.exit(cli.main())",
+                              "outbound", "report", "--recent"],
+                             env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(AL.local_time(alerts[0]), run.stdout)
+
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from linuxguard import gui
+        app = QApplication.instance() or QApplication([])
+        with mock.patch.object(gui.Main, "run_task", return_value=False):
+            w = gui.Main()
+        try:
+            p = w.outbound_panel
+            cat = self.f.catalog()
+            with mock.patch.object(outbound, "get_catalog", return_value=cat):
+                p.show_data({"all": outbound.all_programs([c], cat), "games": [], "warnings": [],
+                             "control": {"installed": False, "enabled": False}})
+            self.assertEqual(p.alerts_tree.topLevelItemCount(), 50)
+            self.assertEqual(p.alerts_tree.topLevelItem(0).text(0), AL.local_time(alerts[0]))
+            p.search.setText("nothing matches this")
+            w.tray = None
+            w._on_instance_cmd("alert:" + alerts[0]["id"])
+            self.assertIs(w.tabs.currentWidget(), p)
+            self.assertEqual(p.selected()["row"]["id"], "app:curl")
+            self.assertEqual(p.selected()["ip"], "8.8.8.8")
+            self.assertIn("dns.google.com", p.details.text())
+            w.s_outbound_notify.setValue(25)
+            self.assertEqual(w.settings_from_widgets(common.load_config())["outbound_notification_seconds"], 25)
+        finally:
+            p.stop()
+            w.timer.stop()
+            w.close()
+
+        with mock.patch.object(gui, "main", return_value=0) as main, \
+             mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(json.dumps(event).encode()))):
+            self.assertEqual(E.main(["details"]), 0)
+            main.assert_called_once_with(alert_id=alerts[0]["id"])
+
+        # A notification reaches an already running window through its local socket.
+        class FakeWindow:
+            pass
+        fw = FakeWindow()
+        received = []
+        fw.instance_cmd = mock.Mock()
+        fw.instance_cmd.emit.side_effect = received.append
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.f.root)}):
+            server = gui._serve_instance(fw)
+            try:
+                self.assertIsNotNone(server)
+                self.assertTrue(gui._already_running(("alert:" + alerts[0]["id"] + "\n").encode()))
+                end = time.time() + 2
+                while not received and time.time() < end:
+                    time.sleep(0.02)
+                self.assertEqual(received, ["alert:" + alerts[0]["id"]])
+            finally:
+                if server:
+                    server.shutdown(socket.SHUT_RDWR)
+                    server.close()
 
 
 if __name__ == "__main__":

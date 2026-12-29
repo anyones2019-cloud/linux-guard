@@ -17,11 +17,43 @@ Choose Granted, Blocked or Auto / watch for each program. System updates and cor
 default. One switch removes all blocking rules, and if the helper stops, connections work normally.
 Always ask is planned for a later version; use OpenSnitch for interactive questions now.
 Look up any address with public registration data, without an account.
+COUNTRY REVEALED! The details pane now shows the destination's country, with an approximate answer from
+RIPEstat when the registry gives none, and a location hint from well-known CloudFront names.
+Hover over a connection, or select it, to see the full IPv6 address.
+Apps get friendlier descriptions from their installed metadata, and Flatpaks, Snaps and AppImages say what
+kind of program they are, for example **Web browser (Flatpak)**.
+
+**GAME LAUNCHERS GET THEIR OWN FRONT PAGE!**
+Steam, the RSI Launcher and the other game launchers now have a **Game launchers** category, with their games
+listed underneath. Duplicate shortcuts are merged, Wine helpers no longer pretend to be games, and VR scripts
+sit with their VR programs. GameGlass Hub and other companions and tools share a **Game companions & tools** group.
+ProtonPlus and ProtonUp-Qt are labelled **Steam compatibility tools**. The paper also makes clear which Proton programs run Windows games and which are VPN and email apps from Proton AG!
+
+**OUTBOUND CONTROL WORKS ON BAZZITE WITHOUT THE NFT COMMAND!**
+When **nft** is missing, the helper uses the system Python's nftables library, with the same expiring rules and
+full undo. Read those rules with `linux-guard outbound control rules`.
+
+**CLOUD STORAGE GETS A PAGE OF ITS OWN!**
+The new **Cloud storage** category names MEGA, Dropbox, Nextcloud, ownCloud, Insync, Google Drive, OneDrive,
+pCloud, Proton Drive, rclone and Syncthing, including the Google Drive workers used by KDE and GNOME.
+MEGA's own servers are listed as expected destinations for MEGA. Your existing allow-list gets these entries once
+and keeps your edits!
+
+**EVERY PROGRAM GETS ITS PICTURE IN THE PAPER!**
+Lists, details and notifications now show each program's own icon from the files already installed on your
+computer: app-menu entries, Flatpaks, Snaps, AppImages, Steam, Heroic, Lutris and Wine!
 
 **MASTER PASSWORD MOVES INTO THE ROOT'S SAFE!**
 The master password is now kept in protected, root-owned storage. Enter your root password to set, change,
 turn off or reset the master password. The password window has a Forgot master password? link.
 An existing master password moves automatically on first start.
+
+**QUIETER WATCHMAN! NO MORE DOZENS OF POP-UPS FROM YOUR WEB BROWSER!**
+Linux Guard now announces each organisation or domain only once per program. Web browsers record connections
+quietly unless a telemetry destination appears, and private network or VPN tunnel addresses never raise a pop-up.
+Each program sends no more than one notification a minute!
+POP-UPS STAY LONG ENOUGH TO READ! Normal alerts last 15 seconds, adjustable in Settings, and telemetry warnings
+stay until dismissed. Click an alert to open its entry, or read the last 50 under **Recent alerts**.
 
 ## 1.1.0 - 2026-12-27
 

@@ -11,7 +11,7 @@ CATEGORIES = {
     A.UPDATES: "Linux system update", A.GAMES: "Game", A.FLATPAK: "Flatpak app", A.SNAP: "Snap app",
     A.APPIMAGE: "AppImage", A.BROWSERS: "Web browser", A.NATIVE: "Linux app",
     A.SERVICES: "Background service", A.CONTAINERS: "Container program",
-    A.WINE: "Windows program via Wine/Proton", A.UNKNOWN_CAT: "Unknown program",
+    A.CLOUD: "Cloud storage", A.WINE: "Windows program via Wine/Proton", A.UNKNOWN_CAT: "Unknown program",
 }
 CACHE_SECONDS = 7 * 24 * 3600
 RETRY_SECONDS = 10 * 60
@@ -26,7 +26,8 @@ def short(text, n=120):
 
 def metadata(info):
     info = info if isinstance(info, dict) else {}
-    return {k: outbound.clean(str(info[k])) for k in ("category", "description", "store", "source", "kind")
+    return {k: outbound.clean(str(info[k])) for k in
+            ("category", "description", "store", "source", "kind", "app_type")
             if info.get(k)}
 
 
@@ -46,6 +47,26 @@ def info_for(e, inventory=None):
         info = inv.get(key) if isinstance(inv.get(key), dict) else {}
     info = dict(info)
     key = str(e.get("app_id") or "")
+    if key.startswith("launcher:") or info.get("kind") == "launcher":
+        info["category"] = A.LAUNCHERS
+        info["kind"] = "launcher"
+    companion = None
+    if key.startswith(("flatpak:", "desktop:", "companion:", "local:", "file:", "appimage:", "app:")):
+        from . import outbound_games
+        companion = outbound_games.companion_info(key)
+    if companion:
+        info.update(category=A.COMPAT if companion["kind"] == "tool" else A.COMPANIONS, kind=companion["kind"], description=companion["description"])
+        if companion["store"]:
+            info["store"] = companion["store"]
+    proton = None
+    if info.get("category") not in (A.UPDATES, A.GAMES, A.LAUNCHERS, A.COMPANIONS, A.COMPAT, A.VR_TOOLS):
+        proton = A.proton_ag_info(key, e.get("flatpak"), e.get("program"))
+        if proton:
+            info["description"] = proton["description"]
+    if info.get("category") not in (A.UPDATES, A.GAMES, A.LAUNCHERS, A.COMPANIONS, A.COMPAT, A.VR_TOOLS):
+        cloud = A.cloud_info(key, e.get("flatpak"), e.get("program"))
+        if cloud and info.get("category") != A.CLOUD:
+            info.update(category=cloud["category"], description=cloud["description"])
     if not info.get("category"):
         if e.get("flatpak") or key.startswith("flatpak:"):
             info["category"] = A.FLATPAK
@@ -57,7 +78,10 @@ def info_for(e, inventory=None):
             info["category"] = A.APPIMAGE
         else:
             info["category"] = ""
-    if info.get("category") == A.GAMES and not info.get("store"):
+    known = A.builtin_app(key)
+    if known and info.get("category") in (A.FLATPAK, A.SNAP, A.NATIVE, A.BROWSERS):
+        info["description"] = known[1]
+    if info.get("category") in (A.GAMES, A.LAUNCHERS) and not info.get("store"):
         # History and programs saved by earlier builds keep the store in the description.
         m = re.fullmatch(r"(?:Game|Virtual reality game|Game launcher or store program|"
                          r"Virtual reality program or service) \((.+)\)\.", str(info.get("description") or ""))
@@ -70,15 +94,21 @@ def title(e, inventory=None):
     info = info_for(e, inventory)
     name = short(e.get("program") or "(unknown program)", 80)
     cat = info.get("category") or ""
+    if cat not in (A.UPDATES, A.GAMES, A.LAUNCHERS, A.COMPANIONS, A.COMPAT, A.VR_TOOLS):
+        proton = A.proton_ag_info(str(e.get("app_id") or ""), e.get("flatpak"), e.get("program"))
+        if proton:
+            extra = ", Flatpak" if e.get("flatpak") else ""
+            return f"{proton['name']} ({proton['label']}{extra})"
     labels = []
-    if cat == A.GAMES:
+    if cat in (A.GAMES, A.LAUNCHERS, A.COMPANIONS, A.COMPAT, A.VR_TOOLS):
         store = info.get("store") or ""
         source = info.get("source") or ""
         if store:
             labels.append(short(store, 60))
         if source and source not in (" / ".join(labels)) and source not in labels:
             labels.append(("via " if store else "") + short(source, 40))
-        labels.append({"launcher": "Game launcher", "vr": "Virtual reality"}.get(info.get("kind"), "Game"))
+        labels.append({"launcher": "Game launcher", "vr": "Virtual reality", "companion": "Game companion",
+                       "tool": "Steam compatibility tool", "vr-tool": "VR tools"}.get(info.get("kind"), "Game"))
         if e.get("flatpak"):
             labels.append("Flatpak")
     elif cat == A.UPDATES:
@@ -86,6 +116,13 @@ def title(e, inventory=None):
         if name.endswith(suffix):
             name = name[:-len(suffix)]
         labels.append(CATEGORIES[cat])
+    elif cat in (A.FLATPAK, A.SNAP, A.APPIMAGE):
+        label = A.display_category(dict(info, id=str(e.get("app_id") or "")))
+        if label and label.endswith(")") and " (" in label:
+            kind, pack = label[:-1].rsplit(" (", 1)
+            labels.extend([kind, pack])
+        else:
+            labels.append(label or CATEGORIES.get(cat, short(cat, 60)))
     elif cat:
         labels.append(CATEGORIES.get(cat, short(cat, 60)))
     else:
@@ -157,6 +194,15 @@ def _fresh(v):
         return False
     age = time.time() - _time(v)
     if v.get("status") == "ok":
+        if not v.get("country") and v.get("rdap_version") != 2:
+            try:
+                if time.time() - float(v.get("refresh_time", 0)) < PENDING_SECONDS:
+                    return True
+                if v.get("country_retry"):
+                    return time.time() - float(v["country_retry"]) < RETRY_SECONDS
+            except (TypeError, ValueError):
+                pass
+            return False                 # older lookups did not read the owner's address card
         return age < CACHE_SECONDS
     if v.get("status") == "failed":
         return age < RETRY_SECONDS
@@ -170,14 +216,31 @@ def _store(d, a):
     if a.get("error"):
         old = d.get(ip) or {}
         if old.get("status") == "ok":
+            if not old.get("country") and old.get("rdap_version") != 2:
+                d[ip] = dict(old, country_retry=time.time())
+                d[ip].pop("refresh_time", None)
             return
         d[ip] = {"time": time.time(), "status": "failed"}
         return
     orgs = a.get("organisations") or []
     owner = ", ".join(str(x) for x in orgs) or a.get("network") or a.get("asn_name") or ""
+    previous = d.get(ip) or {}
+    if not owner and previous.get("status") == "ok" and a.get("country_source") == "RIPEstat":
+        owner = previous.get("owner") or ""
     d[ip] = {"time": time.time(), "status": "ok", "owner": short(owner, 100),
              "country": short(a.get("country") or "", 40),
-             "reverse_dns": short(a.get("reverse_dns") or "", 253)}
+             "reverse_dns": short(a.get("reverse_dns") or previous.get("reverse_dns") or "", 253),
+             "rdap_version": 2}
+    if a.get("range"):
+        d[ip]["range"] = short(a["range"], 120)
+    elif previous.get("range"):
+        d[ip]["range"] = previous["range"]
+    if a.get("asns"):
+        d[ip]["asns"] = [short(str(x), 20) for x in a["asns"][:10]]
+    elif previous.get("asns"):
+        d[ip]["asns"] = previous["asns"]
+    if a.get("country") and a.get("country_source") == "RIPEstat":
+        d[ip]["country_source"] = "RIPEstat"
 
 
 def remember(result):
@@ -206,11 +269,36 @@ def resolve_owner(ip):
             return data
         return L.fetch(url)
 
+    def network():
+        try:
+            import urllib.parse
+            d = get("https://stat.ripe.net/data/network-info/data.json?resource=" +
+                    urllib.parse.quote(str(ip), safe=""))
+            return ["AS" + str(n) for n in (d.get("data") or {}).get("asns", []) if str(n).isdigit()]
+        except Exception:
+            return []
+
+    failed = False
     try:
         url = L.rdap_url(ip, get)
         data = L.parse_rdap(get(url))
     except Exception:
+        failed = True
+        nums = network()
+        from . import outbound_grouping as og
+        known = next((og.ASNS[n[2:]] for n in nums if n[2:] in og.ASNS), "")
+        if known or nums:
+            data = {"organisations": [known] if known else [], "asns": nums,
+                    "asn_name": "AS" + nums[0][2:], "error": ""}
+            L.add_country_fallback(data, ip, get)
+            return dict(data, ip=ip, error="")
+        country = L.ripestat_country(ip, get)
+        if country:
+            return {"ip": ip, "country": country, "country_source": "RIPEstat", "error": ""}
         return {"ip": ip, "error": "lookup failed"}
+    L.add_country_fallback(data, ip, get)
+    if not data.get("organisations") and not data.get("asns"):
+        data["asns"] = network()
     return dict(data, ip=ip, error="")
 
 
@@ -263,6 +351,8 @@ def request_lookups(ips):
                     # Keep an expired successful answer visible while refreshing it.
                     if d_old and d_old.get("status") == "ok":
                         p = dict(d_old, time=time.time(), status="ok")
+                        if not d_old.get("country") and d_old.get("rdap_version") != 2:
+                            p["refresh_time"] = time.time()
                         d[ip] = p
                     else:
                         d[ip] = {"time": time.time(), "status": "pending"}
@@ -304,10 +394,24 @@ def destination(e, cache=None):
     text = where + shared
     if port not in (None, ""):
         text += f", port {short(port, 10)}"
+    from . import outbound_grouping as og
+    if a is not None and og.is_private(str(a)):
+        return text + " - " + og.PRIVATE_LABEL
     if a is not None and not a.is_global:
         return text + " - local or private network"
     if c.get("status") == "ok":
-        owner = [short(c.get(k), 100) for k in ("owner", "country") if c.get(k)]
+        owner = []
+        if c.get("owner"):
+            owner.append(short(c["owner"], 100))
+        if c.get("country"):
+            country = short(c["country"], 40)
+            country = {"US": "United States", "GB": "United Kingdom", "IE": "Ireland", "DE": "Germany",
+                       "FR": "France", "NL": "Netherlands", "AU": "Australia", "CA": "Canada",
+                       "JP": "Japan", "CH": "Switzerland", "SE": "Sweden", "LU": "Luxembourg"}.get(
+                           country.upper(), country)
+            if c.get("country_source") == "RIPEstat":
+                country += " - approximate (RIPEstat)"
+            owner.append("Country: " + country)
         if owner:
             return text + " - " + ", ".join(owner)
         return text if host else text + " - owner and country not given"
@@ -323,9 +427,17 @@ def destination(e, cache=None):
 def explain(e, cache=None, inventory=None, brief=False):
     info = info_for(e, inventory)
     desc = info.get("description") or "Linux Guard could not identify this program."
+    cache = read_cache() if cache is None else cache
     lines = [title(e, inventory),
              short(desc, 110 if brief else 300),
              "Connects to: " + destination(e, cache)]
+    if not brief:
+        a = _address(e.get("remote_ip") or e.get("destination") or "")
+        c = (cache.get(str(a)) or {}) if a is not None else {}
+        from . import outbound_lookup
+        hint = outbound_lookup.location_hint(e.get("hostname"), c.get("reverse_dns"))
+        if hint:
+            lines.append(hint)
     if e.get("level") == "telemetry":
         reason = short(e.get("reason") or "", 160)
         line = "Known telemetry list: this destination collects usage data."
@@ -457,7 +569,11 @@ def notify(title_text, body, urgency, event):
             _notifier.send(title_text, body, urgency, event)
         return True
     except Exception:
-        return common.notify(title_text, body, urgency=urgency)
+        from . import outbound_icons
+        icon = outbound_icons.for_event(event)
+        from . import outbound_alerts
+        return common.notify(title_text, body, urgency=urgency, icon=icon,
+                             timeout=outbound_alerts.timeout_ms(urgency))
 
 
 def _message(text, warning=False):
@@ -508,51 +624,17 @@ def main(argv):
         return 1
 
     if action == "details":
-        d = QDialog()
-        d.setWindowTitle("Linux Guard - Outbound Watch details")
-        d.resize(640, 420)
-        lay = QVBoxLayout(d)
-        t = QPlainTextEdit()
-        t.setReadOnly(True)
-        lay.addWidget(t)
-
-        def update():
-            cache = read_cache()
-            blocks = []
-            for item in items[:200]:
-                lines = explain(item, cache=cache)
-                if item.get("remote_ip"):
-                    lines.append("Address: " + outbound.endpoint(outbound.clean(str(item.get("remote_ip"))),
-                                                                 item.get("remote_port", "")))
-                lines.append(f"Process: PID {item.get('pid') or 'unknown'}, user {outbound.clean(str(item.get('user', '')))}, "
-                             f"{outbound.clean(str(item.get('proto', ''))).upper()}")
-                if item.get("time"):
-                    lines.append("First seen: " + outbound.clean(str(item["time"])))
-                key = str(item.get("app_id") or "")
-                try:
-                    from . import outbound_control as control
-                    mode = control.mode_for(control.load_policy(), key, str(item.get("program") or ""))
-                    lines.append("Setting: " + outbound.MODE_TEXT.get(mode, mode))
-                except (RuntimeError, OSError):
-                    pass
-                blocks.append("\n".join(lines))
-            text = "\n\n".join(blocks)
-            if t.toPlainText() != text:
-                t.setPlainText(text)
-
-        request_lookups([x.get("remote_ip") for x in items if needs_lookup(x)])
-        update()
-        timer = QTimer(d)
-        timer.timeout.connect(update)
-        timer.start(1500)
-        bb = QDialogButtonBox(QDialogButtonBox.Close)
-        bb.rejected.connect(d.reject)
-        lay.addWidget(bb)
-        d.show()
-        d.raise_()
-        d.activateWindow()
-        d.exec()
-        return 0
+        from . import outbound_alerts
+        alert_id = e.get("alert_id")
+        if not isinstance(alert_id, str) or outbound_alerts.get(alert_id) is None:
+            try:
+                saved = outbound_alerts.add("Linux Guard - Outbound Watch",
+                                            html.escape("\n".join(explain(items[0], brief=True))),
+                                            "normal", items)
+                alert_id = saved["id"]
+            except OSError:
+                alert_id = ""
+        return gui.main(alert_id=alert_id or None)
 
     if isinstance(e.get("group_events"), list):
         _message("This notification covers several connections. Open Details or use Linux Guard's "

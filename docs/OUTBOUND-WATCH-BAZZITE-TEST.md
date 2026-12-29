@@ -5,7 +5,7 @@ Run every command in **Konsole on the Bazzite host**, as your normal user **dwat
 or distrobox, and not in Steam Gaming Mode. Take one step at a time.
 
 Words used below: **sudo** runs one command with administrator rights. **$HOME** or **~** is your home folder,
-**/var/home/dwatters** (usually also shown as **/home/dwatters**). **nft** is the command for the Linux nftables firewall.
+**/var/home/dwatters** (usually also shown as **/home/dwatters**). **nftables** is the Linux firewall. The **nft** command controls it; Bazzite usually does not include that command, but Linux Guard can use the system's Python library instead.
 
 The test launcher **test-outbound-run.sh** is made for this test. It reads your real games and keeps separate
 test settings in **~/linux-guard-outbound-test-data**. The developer script **dev-run.sh** is intended for the
@@ -67,15 +67,16 @@ The final **&** runs the window in the background, so you can keep using this te
 
 ## B. Install the root helper
 
-### 7. Check that nftables is installed. **command -v** shows where a command is.
+### 7. Check that the system's Python can use nftables. **/usr/bin/python3** is the Python that comes with Linux. **-I** runs it without user add-ons. **-c** runs the short program in quotes.
 
 ```bash
-command -v nft
+/usr/bin/python3 -I -c "import nftables; print('nftables Python library is available')"
 ```
 
-If this prints nothing, stop and report it. Do not layer packages just for this test.
+If it prints **nftables Python library is available**, continue. The **nft** command itself does not need to be
+installed. If the library is missing too, stop and report it. Do not layer packages just for this test.
 
-### 8. Turn Outbound Control on. Linux Guard asks for your administrator password, usually through a **pkexec** password window.
+### 8. If you installed the helper from an earlier version of this test branch, first run `./test-outbound-run.sh outbound control off`. Then turn Outbound Control on. Linux Guard asks for your administrator password, usually through a **pkexec** password window.
 
 ```bash
 ./test-outbound-run.sh outbound control on
@@ -87,10 +88,10 @@ If this prints nothing, stop and report it. Do not layer packages just for this 
 ./test-outbound-run.sh outbound control status
 ```
 
-### 10. Show the helper's own firewall table.
+### 10. Show the helper's own firewall table. Run this as your normal user; Linux Guard asks for your root password and only reads the rules. This works even when the **nft** command is missing.
 
 ```bash
-sudo nft list table inet linux_guard_outbound
+./test-outbound-run.sh outbound control rules
 ```
 
 ## C. Check games and connections
@@ -101,9 +102,19 @@ sudo nft list table inet linux_guard_outbound
 ./test-outbound-run.sh outbound games
 ```
 
+### 11a. Check the printed list. Steam, the RSI Launcher and other launchers are labelled **Game launcher**, with their games indented underneath. Steam, RSI Launcher and Albion Online should each appear only once. Anti-cheat programs, redistributables and crash reporters should not appear as separate games. VR scripts such as **Start Pimax VR** are labelled **VR tools** and placed under their VR program. GameGlass Hub, SC Cockpit Suite, LUG Helper, ProtonPlus and ProtonUp-Qt appear at the end under **Game companions & tools**.
+
 ### 12. In the test window, open **Games** and press **Refresh**. Check the labels **Steam**, **RSI**, **Heroic** or Epic/Amazon, **GOG**, **EA** and **VR**. An EA game should name the EA app as its launcher. If a game is missing, use **Add game…**.
 
-### 13. Open **All programs**. Choose different categories and search for a program. Check names, icons, descriptions and the **NEW / never seen before** badge.
+### 13. Open **All programs**. Choose different categories and search for a program. Check names, icons, descriptions and the **NEW / never seen before** badge. Each program should show its own installed icon, for example MEGA, Steam or the RSI Launcher. Select a program and check that the details show the same icon.
+
+If you use Proton VPN, Proton Mail or Proton Bridge, use the search box to check that their descriptions name them
+as VPN or email apps from Proton AG. ProtonPlus and ProtonUp-Qt should explain that they manage Valve's Proton
+for Windows games.
+
+If MEGA or another cloud storage program is running, check it in the window by choosing **Cloud storage** in the category menu.
+MEGA should be labelled **MEGA cloud storage**, and its connections to
+mega.nz, mega.co.nz or mega.io should be marked as allowed.
 
 ### 14. Filter the same list in the terminal.
 
@@ -140,7 +151,7 @@ You can also select a connection in the window and press **Look up IP address...
 ### 19. Show the firewall counters. The **counter packets** numbers should increase when the game tries to connect.
 
 ```bash
-sudo nft list table inet linux_guard_outbound
+./test-outbound-run.sh outbound control rules
 ```
 
 ### 20. Allow the game again.
@@ -269,10 +280,10 @@ systemd-run --user --scope --collect ~/Games/LG-Test-Game/lg-test-game 1.0.0.1
 sudo systemctl kill --signal=SIGKILL linux-guard-outbound-control.service
 ```
 
-### 32. Confirm that the Linux Guard table is gone. The expected message says that the file or table does not exist.
+### 32. Confirm that the Linux Guard table is gone. The expected message says **The table inet linux_guard_outbound does not exist. Outbound Control has no firewall rules active.**
 
 ```bash
-sudo nft list table inet linux_guard_outbound
+./test-outbound-run.sh outbound control rules
 ```
 
 ### 33. Turn the helper on again for the remaining tests.
@@ -348,10 +359,10 @@ rm -rf ~/linux-guard-outbound-test-data/config/linux-guard
 ./test-outbound-run.sh outbound control off
 ```
 
-### 44. Confirm that only this helper's table is gone.
+### 44. Confirm that the Linux Guard table is gone. The message should say that **inet linux_guard_outbound** does not exist.
 
 ```bash
-sudo nft list table inet linux_guard_outbound
+./test-outbound-run.sh outbound control rules
 ```
 
 ### 44a. Put the pretend game back to Auto / watch, to check the **Block** button while Outbound Control is off.
@@ -448,6 +459,9 @@ linux-guard outbound on
 
 - **Immutable system:** **/etc** is writable on Bazzite, and **/usr/local** points to a writable location.
   The helper does not need **rpm-ostree** layering or a reboot.
+- **No nft command:** Bazzite normally lacks the **nft** command. Linux Guard uses **nft** if it exists and
+  otherwise the nftables library of **/usr/bin/python3**. View the rules with
+  `./test-outbound-run.sh outbound control rules`. Do not put **sudo** before the test launcher.
 - **nftables and NFQUEUE:** Outbound Control uses nftables cgroup and port rules. It does **not** use NFQUEUE.
   Always ask is not available in this version. If the helper fails to start, check the commands below.
 - **SELinux:** Bazzite normally runs SELinux in enforcing mode. The installer runs **restorecon** to give the helper

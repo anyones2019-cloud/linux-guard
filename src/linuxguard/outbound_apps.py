@@ -12,6 +12,11 @@ except ImportError:
 
 UPDATES = "System updates"
 GAMES = "Games"
+LAUNCHERS = "Game launchers"
+COMPANIONS = "Game companions & tools"
+COMPAT = "Steam compatibility tools"
+VR_TOOLS = "VR tools"
+CLOUD = "Cloud storage"
 FLATPAK = "Flatpak apps"
 SNAP = "Snap apps"
 APPIMAGE = "AppImages"
@@ -21,7 +26,7 @@ SERVICES = "Background services"
 CONTAINERS = "Containers"
 WINE = "Wine/Proton programs"
 UNKNOWN_CAT = "Unknown programs"
-CATEGORIES = [UPDATES, GAMES, FLATPAK, SNAP, APPIMAGE, BROWSERS, NATIVE, SERVICES, CONTAINERS, WINE, UNKNOWN_CAT]
+CATEGORIES = [UPDATES, LAUNCHERS, GAMES, COMPANIONS, COMPAT, VR_TOOLS, CLOUD, FLATPAK, SNAP, APPIMAGE, BROWSERS, NATIVE, SERVICES, CONTAINERS, WINE, UNKNOWN_CAT]
 
 UPDATE_TITLE = "Linux system update/upgrade"
 UPDATERS = {
@@ -85,6 +90,14 @@ BROWSERS_KNOWN = {
     "floorp": ("Floorp", "Web browser."),
     "epiphany": ("GNOME Web", "Web browser."),
     "thunderbird": ("Thunderbird", "Email program."),
+    "konqueror": ("Konqueror", "Web browser."),
+    "falkon": ("Falkon", "Web browser."),
+    "brave-browser": ("Brave", "Web browser."),
+    "vivaldi": ("Vivaldi", "Web browser."),
+    "vivaldi-stable": ("Vivaldi", "Web browser."),
+    "microsoft-edge": ("Microsoft Edge", "Web browser."),
+    "edge": ("Microsoft Edge", "Web browser."),
+    "google-chrome-stable": ("Google Chrome", "Web browser."),
 }
 
 COMMON = {
@@ -120,7 +133,8 @@ FLATPAK_DESC = {
 }
 
 CAT_ICON = {
-    UPDATES: "system-software-update", GAMES: "applications-games", FLATPAK: "flatpak-discover",
+    UPDATES: "system-software-update", LAUNCHERS: "applications-games", GAMES: "applications-games",
+    COMPANIONS: "applications-utilities", COMPAT: "applications-utilities", VR_TOOLS: "applications-utilities", CLOUD: "folder-cloud", FLATPAK: "flatpak-discover",
     SNAP: "snap-store", APPIMAGE: "application-x-executable", BROWSERS: "web-browser",
     NATIVE: "applications-other", SERVICES: "preferences-system", CONTAINERS: "package-x-generic",
     WINE: "wine", UNKNOWN_CAT: "dialog-question",
@@ -158,6 +172,7 @@ class AppIndex:
         self.home = Path(home or os.environ.get("HOME") or Path.home())
         self.by_id, self.by_exe = {}, {}
         self.snaps = {}
+        self.system = system
         if data is not None:
             self.by_id = data.get("by_id", {})
             self.by_exe = data.get("by_exe", {})
@@ -184,6 +199,15 @@ class AppIndex:
                     icon = ""
                 meta = {"name": G.clean(name), "icon": icon[:500],
                         "description": G.clean(de.get("Comment") or de.get("GenericName") or "")}
+                cats = de.get("Categories", "").split(";")
+                if "WebBrowser" in cats:
+                    meta["type"] = "Web browser"
+                elif "Email" in cats:
+                    meta["type"] = "Email app"
+                fp = p.stem if ("/flatpak/exports/" in str(d) or "/flatpak/" in str(d)) else ""
+                summary = self._appstream(fp) if fp else self._system_summary(p.stem)
+                if summary:
+                    meta["summary"] = summary
                 self.by_id.setdefault(p.stem, meta)
                 if d.name == "applications" and "_" in p.stem and "/snapd/" in str(d):
                     self.by_id.setdefault("snap:" + p.stem.split("_", 1)[0], meta)
@@ -220,6 +244,66 @@ class AppIndex:
                             else "",
                             "description": fields.get("summary", "")})
 
+    @staticmethod
+    def _read_summary(folder):
+        import xml.etree.ElementTree as ET
+        for p in G.ls(folder):
+            if p.suffix != ".xml":
+                continue
+            text = G.read_text(p, 512 * 1024)
+            if not text or "<!ENTITY" in text:
+                continue
+            try:
+                root = ET.fromstring(text)
+            except ET.ParseError:
+                continue
+            for child in root:
+                lang = child.get("{http://www.w3.org/XML/1998/namespace}lang")
+                if child.tag in ("summary", "{http://www.freedesktop.org/appstream/1.0}summary") and not lang:
+                    value = " ".join("".join(child.itertext()).split())
+                    if value:
+                        return G.clean(value)
+        return ""
+
+    def _appstream(self, fid):
+        if not fid or "/" in fid or fid in (".", ".."):
+            return ""
+        roots = [self.home / ".local/share/flatpak"]
+        if getattr(self, "system", True):
+            roots.append(Path("/var/lib/flatpak"))
+        for root in roots:
+            current = root / "app" / fid / "current/active"
+            for sub in ("files/share/metainfo", "files/share/appdata", "export/share/metainfo"):
+                value = self._read_summary(current / sub)
+                if value:
+                    return value
+        return ""
+
+    def _system_summary(self, name):
+        # Native apps: look only for metadata named after this desktop entry.
+        if not getattr(self, "system", False) or not name or "/" in name:
+            return ""
+        import xml.etree.ElementTree as ET
+        for root in (self.home / ".local/share/metainfo", Path("/usr/local/share/metainfo"),
+                     Path("/usr/share/metainfo"), Path("/usr/share/appdata")):
+            for suffix in (".metainfo.xml", ".appdata.xml"):
+                p = root / (name + suffix)
+                if not p.is_file():
+                    continue
+                text = G.read_text(p, 512 * 1024)
+                if not text or "<!ENTITY" in text:
+                    continue
+                try:
+                    doc = ET.fromstring(text)
+                except ET.ParseError:
+                    continue
+                for child in doc:
+                    if child.tag == "summary" and not child.get("{http://www.w3.org/XML/1998/namespace}lang"):
+                        value = " ".join("".join(child.itertext()).split())
+                        if value:
+                            return G.clean(value)
+        return ""
+
     def find(self, *keys):
         for k in keys:
             if k and k in self.by_id:
@@ -230,6 +314,113 @@ class AppIndex:
 
     def export(self):
         return {"by_id": self.by_id, "by_exe": self.by_exe}
+
+
+# Well-known apps: short descriptions that are easier to understand than many desktop-file comments.
+BUILTIN_APPS = {
+    "com.brave.Browser": ("Web browser", "Web browser."),
+    "org.mozilla.firefox": ("Web browser", "Web browser."),
+    "com.google.Chrome": ("Web browser", "Web browser."),
+    "org.chromium.Chromium": ("Web browser", "Web browser."),
+    "io.gitlab.librewolf-community": ("Web browser", "Web browser."),
+    "com.microsoft.Edge": ("Web browser", "Web browser."),
+    "com.vivaldi.Vivaldi": ("Web browser", "Web browser."),
+    "com.opera.Opera": ("Web browser", "Web browser."),
+    "one.ablaze.floorp": ("Web browser", "Web browser."),
+    "app.zen_browser.zen": ("Web browser", "Web browser."),
+    "org.gnome.Epiphany": ("Web browser", "Web browser."),
+    "org.kde.falkon": ("Web browser", "Web browser."),
+    "org.kde.konqueror": ("Web browser", "Web browser."),
+    "org.mozilla.Thunderbird": ("Email app", "Email program."),
+    "org.mozilla.thunderbird": ("Email app", "Email program."),
+    "com.discordapp.Discord": ("Chat app", "Chat and voice program."),
+    "org.telegram.desktop": ("Chat app", "Messaging program."),
+    "org.signal.Signal": ("Chat app", "Messaging program."),
+    "com.slack.Slack": ("Chat app", "Chat program for teams."),
+    "com.spotify.Client": ("Music app", "Plays music."),
+    "org.videolan.VLC": ("Media player", "Plays videos and music."),
+    "org.qbittorrent.qBittorrent": ("Download app", "Downloads and shares torrent files."),
+    "com.transmissionbt.Transmission": ("Download app", "Downloads and shares torrent files."),
+    "org.kde.dolphin": ("File manager", "Browses and manages files and folders."),
+    "brave": ("Web browser", "Web browser."),
+    "brave-browser": ("Web browser", "Web browser."),
+}
+
+
+def builtin_app(key="", name=""):
+    key = str(key or "")
+    prefix, _, rest = key.partition(":")
+    if prefix in ("flatpak", "app", "snap"):
+        if rest in BUILTIN_APPS:
+            return BUILTIN_APPS[rest]
+        if prefix != "flatpak" and rest.lower() in BROWSERS_KNOWN:
+            desc = BROWSERS_KNOWN[rest.lower()][1]
+            return ("Web browser" if desc == "Web browser." else "Email app", desc)
+    return None
+
+
+def refresh_app_description(r, apps=None):
+    """Use current metadata for programs remembered from before the last update."""
+    key = str(r.get("id") or "")
+    if r.get("category") not in (FLATPAK, SNAP, NATIVE, APPIMAGE):
+        return r
+    known = builtin_app(key)
+    meta = None
+    if apps is not None:
+        prefix, _, rest = key.partition(":")
+        if prefix == "flatpak":
+            meta = apps.find(rest)
+            if not meta:
+                summary = apps._appstream(rest)
+                meta = {"summary": summary} if summary else None
+        elif prefix == "snap":
+            meta = apps.find(key)
+        elif prefix == "app":
+            meta = apps.find(rest)
+    meta = meta or {}
+    native = COMMON.get(key.partition(":")[2]) if key.startswith("app:") else None
+    desc = ((known[1] if known else "") or (native[1] if native else "") or meta.get("summary"))
+    if not desc and apps is not None and meta.get("description"):
+        desc = meta["description"]
+    if not desc and key.startswith("flatpak:") and key[8:] in FLATPAK_DESC:
+        desc = FLATPAK_DESC[key[8:]][1]
+    if desc:
+        r["description"] = desc
+    if meta.get("type"):
+        r["app_type"] = meta["type"]
+    return r
+
+
+def packaging(key):
+    key = str(key or "")
+    return "Flatpak" if key.startswith("flatpak:") else "Snap" if key.startswith("snap:") else \
+        "AppImage" if key.startswith("appimage:") else ""
+
+
+def display_category(r):
+    """Plain-English type shown beside a program, keeping its installation format."""
+    key = str(r.get("id") or "")
+    cat = str(r.get("category") or "")
+    pack = packaging(key)
+    if not pack:
+        return ""
+    known = builtin_app(key)
+    kind = known[0] if known else str(r.get("app_type") or "")
+    if cat in (FLATPAK, SNAP, APPIMAGE):
+        if not kind and cat == FLATPAK and r.get("description") in ("Web browser", "Web browser."):
+            kind = "Web browser"
+        if kind:
+            return f"{kind} ({pack})"
+        return f"Application ({pack})"
+    if cat in (GAMES, LAUNCHERS, COMPANIONS, COMPAT, VR_TOOLS, CLOUD) or proton_ag_info(key):
+        p = proton_ag_info(key)
+        if p:
+            label = "VPN" if p["name"] == "Proton VPN" else "Email app"
+        else:
+            label = {"companion": "Game companion", "tool": "Steam compatibility tool",
+                     "launcher": "Game launcher", "game": "Game", "vr-tool": "VR tools"}.get(r.get("kind"), cat)
+        return f"{label} ({pack})"
+    return ""
 
 
 def _result(key, name, category, description, icon="", mode=None, **extra):
@@ -332,7 +523,20 @@ def appimage_of(p):
     return ""
 
 
-def classify_process(p, catalog, apps=None):
+def game_category(g):
+    kind = g.get("kind")
+    if kind == "launcher":
+        return LAUNCHERS
+    if kind == "companion":
+        return COMPANIONS
+    if kind == "tool":
+        return COMPAT
+    if kind == "vr-tool":
+        return VR_TOOLS
+    return GAMES
+
+
+def _classify_process(p, catalog, apps=None):
     """Identify one process. Returns a dictionary with a stable id and friendly details."""
     apps = apps or AppIndex(catalog.home, system=False)
     comm = p.get("comm") or ""
@@ -375,28 +579,29 @@ def classify_process(p, catalog, apps=None):
     if g and g.get("kind") != "app":
         meta = apps.find(fp, exe, G.base(exe), comm) or {}
         kind = g.get("kind")
-        labels = ", ".join(G.labels(g))
-        if kind == "launcher":
-            desc = f"Game launcher or store program ({labels})."
-        elif kind == "vr":
-            desc = f"Virtual reality program or service ({labels})."
-        else:
-            desc = f"Game ({labels})."
-        if g.get("vr") and kind == "game":
-            desc = f"Virtual reality game ({labels})."
-        return _result(g["id"], g["name"], GAMES, desc, meta.get("icon", ""),
-                       detail=fp or unit, store=G.clean(g.get("store") or ""),
+        desc = G.game_description(g)
+        return _result(g["id"], g["name"], game_category(g), desc, meta.get("icon", ""),
+                       detail=fp or unit, launcher=g.get("launcher", ""),
+                       launcher_name=(catalog.games.get(g.get("launcher", "")) or {}).get("name", ""),
+                       companion_for=g.get("companion_for", ""), store=G.clean(g.get("store") or ""),
                        source=G.clean(g.get("source") or "") if g.get("source") != g.get("store") else "",
                        kind=kind or "game")
 
     if fp:
         meta = apps.find(fp) or {}
+        if not meta and hasattr(apps, "_appstream"):
+            summary = apps._appstream(fp)
+            if summary:
+                meta = {"summary": summary}
         known = FLATPAK_DESC.get(fp)
         name = (g or {}).get("name") or meta.get("name") or fp
         if name == fp:
             name = meta.get("name") or (known[0] if known else fp)
-        desc = meta.get("description") or (known[1] if known else "App installed as a Flatpak, in its own sandbox.")
-        return _result("flatpak:" + fp, name, FLATPAK, desc, meta.get("icon", ""), detail=fp)
+        builtin = builtin_app("flatpak:" + fp)
+        desc = ((builtin[1] if builtin else "") or meta.get("summary") or (known[1] if known else "") or
+                meta.get("description") or "App installed as a Flatpak, in its own sandbox.")
+        extra = {"app_type": meta["type"]} if meta.get("type") else {}
+        return _result("flatpak:" + fp, name, FLATPAK, desc, meta.get("icon", ""), detail=fp, **extra)
 
     snap = ""
     for part in cg.split("/"):
@@ -412,9 +617,13 @@ def classify_process(p, catalog, apps=None):
         snap = (p.get("env") or {}).get("SNAP_NAME", "")
     if snap:
         meta = apps.find("snap:" + snap, G.base(exe)) or {}
+        builtin = builtin_app("snap:" + snap) or next(
+            (BUILTIN_APPS[k] for k in BUILTIN_APPS
+             if "." in k and k.rsplit(".", 1)[-1].lower() == snap.lower()), None)
         return _result("snap:" + snap, meta.get("name") or snap, SNAP,
-                       meta.get("description") or "App installed as a Snap package.", meta.get("icon", ""),
-                       detail=snap)
+                       (builtin[1] if builtin else "") or meta.get("summary") or meta.get("description") or
+                       "App installed as a Snap package.", meta.get("icon", ""), detail=snap,
+                       **({"app_type": meta["type"]} if meta.get("type") else {}))
 
     container = container_of(p)
     if container:
@@ -470,8 +679,320 @@ def classify_process(p, catalog, apps=None):
                        "The program could not be identified; it may have closed already.")
     info = COMMON.get(prog) or COMMON.get(G.base(exe))
     name = meta.get("name") or (info[0] if info else prog)
-    desc = meta.get("description") or (info[1] if info else "Program installed directly on Linux.")
+    desc = ((info[1] if info else "") or meta.get("summary") or meta.get("description") or
+            "Program installed directly on Linux.")
     return _result("app:" + prog, name, NATIVE, desc, meta.get("icon", ""), detail=unit)
+
+
+PROTON_AG = {
+    "vpn": ("Proton VPN", "VPN app from Proton AG. Sends your internet traffic through Proton's private network.",
+            "VPN, Proton AG"),
+    "mail": ("Proton Mail", "Email app from Proton AG for sending and reading Proton Mail.", "Email, Proton AG"),
+    "bridge": ("Proton Bridge", "Email app from Proton AG. Connects desktop email programs such as Thunderbird to Proton Mail.",
+               "Email, Proton AG"),
+}
+_PROTON_PATTERNS = [
+    ("vpn", re.compile(r"(?:com\.protonvpn\.www|me\.proton\.vpn|proton\.vpn(?:\..*)?|ch\.protonvpn\..*|"
+                       r"proton[ _.-]?vpn(?:[ _.-]?(?:app|gui|cli|gtk|daemon|service|nm|pkla))*)"
+                       r"(?:[-_. ].*(?:appimage))?(?:\.appimage|\.exe|\.py|\.desktop)?", re.I)),
+    ("bridge", re.compile(r"(?:ch\.protonmail\.protonmail-bridge|proton[ _.-]?mail[ _.-]?brid(?:ge?)?|"
+                          r"proton[ _.-]?bridge)(?:[-_. ].*appimage)?(?:\.appimage|\.exe|\.desktop)?", re.I)),
+    ("mail", re.compile(r"(?:com\.protonmail\..*|me\.proton\.mail|ch\.proton\.mail|ch\.protonmail\.protonmail|"
+                        r"proton[ _.-]?mail(?:[ _.-]?(?:desktop|app|gui))?)"
+                        r"(?:[-_. ].*appimage)?(?:\.appimage|\.exe|\.desktop)?", re.I)),
+]
+
+
+def proton_ag_info(*values):
+    for v in values:
+        if not v:
+            continue
+        v = str(v).strip()
+        for prefix in ("flatpak:", "snap:", "app:", "desktop:"):
+            if v.startswith(prefix):
+                v = v[len(prefix):]
+        if v.startswith("service:"):
+            parts = v.split(":")
+            hit = proton_ag_info(*[x.removesuffix(".service") for x in parts[1:]])
+            if hit:
+                return hit
+            continue
+        low = v.lower()
+        if "/protonmail/bridge/" in low and G.base(low) in ("bridge", "proton-bridge", "protonmail-bridge"):
+            k = "bridge"
+        else:
+            k = None
+        if not k:
+            b = G.base(v)
+            for key, pattern in _PROTON_PATTERNS:
+                if pattern.fullmatch(b):
+                    k = key
+                    break
+        if k:
+            name, desc, label = PROTON_AG[k]
+            return {"name": name, "description": desc, "label": label}
+
+
+def apply_proton_ag(info):
+    if not info or info.get("category") in (UPDATES, GAMES, LAUNCHERS, COMPANIONS, COMPAT, VR_TOOLS):
+        return info
+    key = str(info.get("id") or "")
+    hit = proton_ag_info(key, info.get("name"))
+    if hit:
+        info.update(name=hit["name"], description=hit["description"])
+    return info
+
+
+def classify_process(p, catalog, apps=None):
+    info = _classify_labelled_process(p, catalog, apps)
+    if _cloud_candidate(info):
+        hit = cloud_process(p)
+        if hit:
+            info.update(hit)
+            info["icon"] = info.get("icon") if info.get("icon") and info.get("icon") not in CAT_ICON.values() \
+                else CAT_ICON[CLOUD]
+            return info
+        return apply_cloud(info)
+    return info
+
+
+def _classify_labelled_process(p, catalog, apps=None):
+    info = _classify_process(p, catalog, apps)
+    if info.get("category") in (UPDATES, GAMES, LAUNCHERS, COMPANIONS, COMPAT, VR_TOOLS):
+        return info
+    args = p.get("args") or []
+    exe = p.get("exe") or ""
+    values = [p.get("flatpak") or "", (p.get("env") or {}).get("APPIMAGE", ""), exe, p.get("comm") or ""]
+    if args:
+        values.append(args[0])
+    if re.match(r"^python[0-9.]*$", G.base(exe).lower()) and len(args) > 1:
+        if args[1] == "-m" and len(args) > 2:
+            values.append(args[2])
+        elif not args[1].startswith("-"):
+            values.append(args[1])
+    hit = proton_ag_info(*values)
+    if hit:
+        info.update(name=hit["name"], description=hit["description"])
+        return info
+    return apply_proton_ag(info)
+
+
+# (names, friendly name, description). These change the label only; saved per-program choices keep their ids.
+CLOUD_APPS = [
+    (("megasync", "megasync.bin", "nz.mega.megasync", "mega cloud storage"),
+     "MEGA cloud storage", "Syncs your files with MEGA (mega.io) cloud storage."),
+    (("dropbox", "com.dropbox.client"),
+     "Dropbox", "Syncs your files with Dropbox cloud storage."),
+    (("nextcloud", "nextcloudcmd", "com.nextcloud.desktopclient.nextcloud", "nextcloud desktop"),
+     "Nextcloud", "Syncs your files with your Nextcloud cloud storage."),
+    (("owncloud", "owncloudcmd", "org.owncloud.owncloud", "owncloud desktop", "org.owncloud.owncloudv2"),
+     "ownCloud", "Syncs your files with your ownCloud cloud storage."),
+    (("insync", "com.insynchq.insync", "insync-headless"),
+     "Insync", "Syncs your files with cloud storage such as Google Drive, OneDrive and Dropbox."),
+    (("google drive", "google drive (cloud storage)", "google-drive", "googledrive", "drivefs",
+      "kio_gdrive", "kio-gdrive", "gdrive"),
+     "Google Drive (cloud storage)", "Opens and syncs your files with Google Drive cloud storage."),
+    (("gvfsd-google",),
+     "Google Drive (cloud storage)", "Opens Google Drive files in the file manager through GNOME Online Accounts."),
+    (("onedriver", "org.onedriver.onedriver", "com.jstaf.onedriver"),
+     "OneDrive (cloud storage)", "OneDriver opens your Microsoft OneDrive cloud storage as a folder on this computer."),
+    (("onedrive", "onedrive-abraunegg", "abraunegg-onedrive", "io.github.abraunegg.onedrive",
+      "microsoft onedrive", "onedrive (cloud storage)", "gvfsd-onedrive"),
+     "OneDrive (cloud storage)", "Syncs your files with Microsoft OneDrive cloud storage."),
+    (("pcloud", "pcloudcc", "pcloud drive", "pclouddrive", "pcloud-drive", "com.pcloud.pcloud",
+      "com.pcloud.pclouddrive", "ch.pcloud.pcloud"),
+     "pCloud", "Syncs and opens your files in pCloud cloud storage."),
+    (("proton drive", "proton-drive", "protondrive", "proton_drive", "me.proton.drive", "me.proton.drive.app"),
+     "Proton Drive", "Syncs your files with Proton Drive, the cloud storage service from Proton AG."),
+    (("syncthing", "syncthing-gtk", "syncthingtray", "syncthingtk", "me.syncthing.syncthingtray",
+      "me.kozec.syncthingtk", "com.github.syncthing.syncthing"),
+     "Syncthing (peer-to-peer sync)", "Peer-to-peer sync: keeps files in sync directly between your own computers and other devices."),
+    (("rclone", "rclone-browser", "org.rclone.rclone"),
+     "rclone", "Copies and syncs files with cloud storage services that you choose."),
+]
+_CLOUD_BY_NAME = {n: (name, desc) for names, name, desc in CLOUD_APPS for n in names}
+
+
+def cloud_info(*values):
+    for v in values:
+        if not v:
+            continue
+        v = str(v).strip()
+        for prefix in ("flatpak:", "snap:", "app:"):
+            if v.startswith(prefix):
+                v = v[len(prefix):]
+        if v.startswith("service:"):
+            hit = cloud_info(*[re.split(r"[@.]", x)[0] if "." in x or "@" in x else x
+                               for x in v.split(":")[1:]])
+            if hit:
+                return hit
+            continue
+        b = G.base(v).lower()
+        if b.endswith(" (deleted)"):
+            b = b[:-10]
+        if b.endswith(".py") and b[:-3] in _CLOUD_BY_NAME:
+            b = b[:-3]
+        if b.endswith(".appimage"):
+            stem = b[:-len(".appimage")]
+            if stem in _CLOUD_BY_NAME:
+                b = stem
+            else:
+                m = re.match(r"^(megasync|dropbox|nextcloud|owncloud|insync|onedriver|onedrive|pcloud(?:drive)?|"
+                             r"proton[-_ ]?drive|syncthingtray|syncthing|rclone)[-_ .].+$", stem)
+                if m:
+                    b = m.group(1)
+        if b in _CLOUD_BY_NAME:
+            name, desc = _CLOUD_BY_NAME[b]
+            return {"name": name, "description": desc, "category": CLOUD}
+    return None
+
+
+def _cloud_candidate(info, category_key="category"):
+    return info and info.get(category_key) not in (UPDATES, GAMES, LAUNCHERS, COMPANIONS, COMPAT, VR_TOOLS)
+
+
+RCLONE_TYPES = {
+    "drive": "Google Drive", "onedrive": "OneDrive", "dropbox": "Dropbox", "mega": "MEGA",
+    "pcloud": "pCloud", "protondrive": "Proton Drive", "webdav": "WebDAV", "s3": "S3",
+    "sftp": "SFTP", "box": "Box", "google cloud storage": "Google Cloud Storage",
+    "googlephotos": "Google Photos", "b2": "Backblaze B2", "yandex": "Yandex Disk",
+    "jottacloud": "Jottacloud", "koofr": "Koofr", "iclouddrive": "iCloud Drive", "ftp": "FTP",
+    "smb": "SMB", "http": "HTTP", "crypt": "encrypted storage", "local": "local storage",
+}
+
+
+def rclone_cloud(args):
+    """Use only the command line; do not read rclone's configuration, which can contain sign-in tokens."""
+    types = []
+    def add(t):
+        t = t.lower()
+        if t in RCLONE_TYPES and t not in types:
+            types.append(t)
+    remotes = []
+    for i, raw in enumerate(args[1:], 1):
+        a = str(raw)
+        if a in ("--config", "--log-file", "--cache-dir"):
+            continue
+        if i > 1 and str(args[i - 1]) in ("--config", "--log-file", "--cache-dir"):
+            continue
+        if a.startswith("--"):
+            m = re.match(r"^--(drive|onedrive|dropbox|mega|pcloud|protondrive|webdav|s3|sftp|box)-[a-z0-9-]+(?:=|$)", a)
+            if m:
+                add(m.group(1))
+            continue
+        if a.startswith("/") or a.startswith("-") or "://" in a:
+            continue
+        m = re.match(r"^:([a-z0-9]+)(?:[,:])", a)
+        if m:
+            add(m.group(1))
+            continue
+        m = re.match(r"^([^/:=,]+)(?:,([^:]*))?:", a)
+        if m:
+            remotes.append(m.group(1))
+            if m.group(2):
+                t = re.search(r"(?:^|,)type=([a-z0-9]+)(?:,|$)", m.group(2))
+                if t:
+                    add(t.group(1))
+    if len(types) == 1:
+        t = types[0]
+        label = RCLONE_TYPES[t]
+        if t == "drive":
+            name = "Google Drive (cloud storage)"
+        elif t == "onedrive":
+            name = "OneDrive (cloud storage)"
+        else:
+            name = f"rclone - {label}"
+        action = "Mounts" if any(str(a) in ("mount", "cmount", "nfsmount") for a in args[1:]) else "Copies or syncs"
+        desc = f"{action} files with {label} using rclone (remote type: {t})."
+        return {"name": name, "description": desc, "category": CLOUD}
+    if len(types) > 1:
+        names = ", ".join(RCLONE_TYPES[t] for t in types)
+        return {"name": "rclone", "description": f"Copies and syncs files with cloud storage using rclone. Remote types: {names}.",
+                "category": CLOUD}
+    if remotes:
+        remote = remotes[0]
+        n = re.sub(r"[^a-z0-9]", "", remote.lower())
+        hint = {"gdrive": "drive", "googledrive": "drive", "google": "drive", "onedrive": "onedrive",
+                "dropbox": "dropbox", "mega": "mega", "pcloud": "pcloud", "protondrive": "protondrive"}.get(n)
+        if hint:
+            label = RCLONE_TYPES[hint]
+            name = {"drive": "Google Drive (cloud storage)", "onedrive": "OneDrive (cloud storage)"}.get(
+                hint, f"rclone - {label}")
+            return {"name": name,
+                    "description": G.clean(f"rclone uses the remote named '{remote}', which suggests {label}. "
+                                           "The command does not show the remote's actual type."),
+                    "category": CLOUD}
+        return {"name": "rclone",
+                "description": G.clean(f"Copies and syncs files with cloud storage using the rclone remote '{remote}'. "
+                                       "The command does not show the remote's type."),
+                "category": CLOUD}
+    return None
+
+
+def kde_cloud(p):
+    exe = p.get("exe") or ""
+    args = [str(a) for a in (p.get("args") or [])]
+    names = {G.base(x).lower() for x in (exe, p.get("comm") or "", args[0] if args else "") if x}
+    workers = {"kioworker", "kioslave5", "kioslave", "kioslave4"}
+    hosts = {"kiod", "kiod5", "kiod6", "dolphin"}
+    protocol = ""
+    if names & workers:
+        # KIO starts: kioworker /path/to/kio_gdrive.so gdrive ...
+        for a in args[1:3]:
+            b = G.base(a).lower()
+            if re.fullmatch(r"kio_gdrive(?:\.so(?:\.\d+)*)?", b) or b == "gdrive":
+                protocol = "gdrive"
+            elif re.fullmatch(r"kio_onedrive(?:\.so(?:\.\d+)*)?", b) or b == "onedrive":
+                protocol = "onedrive"
+    elif names & hosts:
+        if p.get("cloud_library") in ("gdrive", "onedrive"):
+            protocol = p["cloud_library"]
+        for a in args[1:]:
+            if a.startswith("gdrive:"):
+                protocol = "gdrive"
+            elif a.startswith("onedrive:"):
+                protocol = "onedrive"
+    if protocol == "gdrive":
+        return {"name": "Google Drive (cloud storage)",
+                "description": "Opens Google Drive files in KDE's Dolphin and other KDE programs (KDE kio-gdrive).",
+                "category": CLOUD}
+    if protocol == "onedrive":
+        return {"name": "OneDrive (cloud storage)",
+                "description": "Opens Microsoft OneDrive files in KDE's Dolphin and other KDE programs.",
+                "category": CLOUD}
+    return None
+
+
+def apply_cloud(info):
+    if _cloud_candidate(info):
+        if info.get("category") == CLOUD:
+            return info
+        hit = cloud_info(info.get("id"), info.get("name"))
+        if hit:
+            info.update(hit)
+            if not info.get("icon") or info.get("icon") in CAT_ICON.values():
+                info["icon"] = CAT_ICON[CLOUD]
+    return info
+
+
+def cloud_process(p):
+    kde = kde_cloud(p)
+    if kde:
+        return kde
+    args = p.get("args") or []
+    exe = p.get("exe") or ""
+    values = [p.get("flatpak") or "", (p.get("env") or {}).get("APPIMAGE", ""), exe, p.get("comm") or ""]
+    if args:
+        values.append(args[0])
+    if re.match(r"^python[0-9.]*$", G.base(exe).lower()) and len(args) > 1:
+        if args[1] == "-m" and len(args) > 2:
+            values.append(args[2])
+        elif not args[1].startswith("-"):
+            values.append(args[1])
+    hit = cloud_info(*values)
+    if hit and hit["name"] == "rclone":
+        return rclone_cloud(args) or hit
+    return hit
 
 
 def unknown():
@@ -486,6 +1007,14 @@ G.ENV_KEYS.update({"SNAP_NAME"})
 def read_process(catalog, pid, proc="/proc"):
     p = catalog.process(pid, proc)
     cg = p.get("cgroup", "")
+    if G.base(p.get("exe") or "").lower() in ("kiod", "kiod5", "kiod6", "dolphin"):
+        # Some KDE cloud workers run inside the desktop program. Look only for the cloud worker library.
+        maps = G.read_text(Path(proc) / str(pid) / "maps", 4 * 1024 * 1024)
+        if re.search(r"/kio_gdrive\.so(?:[.\s]|$)", maps):
+            p["cloud_library"] = "gdrive"
+        elif re.search(r"/kio_onedrive\.so(?:[.\s]|$)", maps):
+            p["cloud_library"] = "onedrive"
+
     if re.search(r"libpod|docker|crio|containerd|kubepods|[0-9a-f]{64}", cg):
         p["container"] = container_info(Path(proc) / str(pid))
     return p

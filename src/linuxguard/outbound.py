@@ -79,7 +79,35 @@ https                   security.ubuntu.com
 http                    security.ubuntu.com
 pacman                  geo.mirror.pkgbuild.com
 zypper                  download.opensuse.org
+
+# Linux Guard default entries: MEGA cloud storage (added in 1.2.0)
+megasync                 mega.nz
+megasync                 *.mega.nz
+megasync                 mega.co.nz
+megasync                 *.mega.co.nz
+megasync                 mega.io
+megasync                 *.mega.io
+megasync.bin             mega.nz
+megasync.bin             *.mega.nz
+megasync.bin             mega.co.nz
+megasync.bin             *.mega.co.nz
+megasync.bin             mega.io
+megasync.bin             *.mega.io
+flatpak:nz.mega.MEGAsync mega.nz
+flatpak:nz.mega.MEGAsync *.mega.nz
+flatpak:nz.mega.MEGAsync mega.co.nz
+flatpak:nz.mega.MEGAsync *.mega.co.nz
+flatpak:nz.mega.MEGAsync mega.io
+flatpak:nz.mega.MEGAsync *.mega.io
+"MEGA cloud storage"     mega.nz
+"MEGA cloud storage"     *.mega.nz
+"MEGA cloud storage"     mega.co.nz
+"MEGA cloud storage"     *.mega.co.nz
+"MEGA cloud storage"     mega.io
+"MEGA cloud storage"     *.mega.io
 """
+
+MEGA_ALLOW_MARKER = '# Linux Guard default entries: MEGA cloud storage (added in 1.2.0)'
 
 DEFAULT_TELEMETRY = """# Linux Guard - known telemetry destinations, documented by their operators.
 # One host name or IP address per line. A warning is a reason to look, not proof of malware.
@@ -289,6 +317,42 @@ def load_manual():
     return [g for g in data if isinstance(g, dict)] if isinstance(data, list) else []
 
 
+def aliases_file():
+    return common.CONF_DIR / "outbound-id-aliases.json"
+
+
+def _save_aliases(cat):
+    aliases = getattr(cat, "aliases", {}) or {}
+    if not aliases:
+        return
+    try:
+        pol = json.loads((common.CONF_DIR / "outbound-policy.json").read_text())
+        programs = pol.get("programs", {}) if isinstance(pol, dict) else {}
+        relevant = {k: v for k, v in aliases.items() if k in programs and k != v}
+        if not relevant:
+            return
+        p = aliases_file()
+        try:
+            old = json.loads(p.read_text())
+        except (OSError, ValueError):
+            old = {}
+        if not isinstance(old, dict):
+            old = {}
+        new = dict(old, **relevant)
+        if new != old:
+            private_write(p, json.dumps(new, indent=2))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def saved_aliases():
+    try:
+        d = json.loads(aliases_file().read_text())
+        return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def get_catalog(refresh=False):
     with _catalog_lock:
         try:
@@ -299,6 +363,7 @@ def get_catalog(refresh=False):
         if refresh or c["obj"] is None or c["sig"] != sig or time.monotonic() - c["time"] > 60:
             c["obj"] = Catalog(common.HOME, manual=load_manual())
             c["time"], c["sig"] = time.monotonic(), sig
+            _save_aliases(c["obj"])
         return c["obj"]
 
 
@@ -392,11 +457,43 @@ def all_programs(conns, catalog=None):
                 meta = get_apps(catalog).find(fp) or {}
                 info["icon"] = meta.get("icon") or info["icon"]
             else:
-                desc = {"launcher": "Game launcher or store program", "vr": "Virtual reality program or service"}.get(
-                    g.get("kind"), "Game") + " (" + ", ".join(outbound_games_labels(g)) + ")."
-                info = outbound_apps._result(g["id"], g["name"], outbound_apps.GAMES, desc,
+                from . import outbound_games
+                desc = outbound_games.game_description(g)
+                info = outbound_apps._result(g["id"], g["name"], outbound_apps.game_category(g), desc,
                                              store=clean(g.get("store") or ""), kind=g.get("kind") or "game")
             add(info, active_install=True)
+    from . import outbound_games
+    if catalog is not None:
+        aliases = getattr(catalog, "aliases", {}) or {}
+        for old, new in aliases.items():
+            if old in rows and old not in catalog.games and new in rows:
+                target = rows[new]
+                target["connections"].extend(rows[old]["connections"])
+                rows.pop(old)
+        for key, g in list(catalog.games.items()):
+            r = rows.get(key)
+            if r is not None and g.get("kind") != "app":
+                r.update(name=clean(g["name"]), category=outbound_apps.game_category(g),
+                         description=clean(outbound_games.game_description(g)),
+                         kind=g.get("kind") or "game", store=clean(g.get("store") or ""),
+                         launcher=g.get("launcher", ""), companion_for=g.get("companion_for", ""),
+                         launcher_name=(catalog.games.get(g.get("launcher", "")) or {}).get("name", ""))
+            elif r is not None and g.get("kind") == "app" and key.startswith("wine:"):
+                pass
+        # Old remembered Wine helpers are omitted from the list of games.
+        for key in list(rows):
+            r = rows[key]
+            if key not in catalog.games and (key.startswith("wine:") or key.startswith("wine-exe:")) and outbound_games.is_helper(r.get("name", "")):
+                rows.pop(key)
+    for key, r in rows.items():
+        if key.startswith("launcher:") and r.get("category") in (outbound_apps.GAMES, "", None):
+            r["category"] = outbound_apps.LAUNCHERS
+            r["kind"] = "launcher"
+        outbound_apps.refresh_app_description(
+            r, get_apps(catalog) if catalog is not None and r.get("category") in
+            (outbound_apps.FLATPAK, outbound_apps.SNAP, outbound_apps.NATIVE, outbound_apps.APPIMAGE) else None)
+        outbound_apps.apply_proton_ag(r)
+        outbound_apps.apply_cloud(r)
     return sorted(rows.values(), key=lambda r: (
         outbound_apps.CATEGORIES.index(r["category"]) if r.get("category") in outbound_apps.CATEGORIES else 99,
         not r["connections"], r["name"].lower()))
@@ -421,8 +518,70 @@ def _list_text(path, default):
         raise RuntimeError(f"cannot read {path}: {e}")
 
 
+def _mega_additions():
+    rows = []
+    active = False
+    for ln in DEFAULT_ALLOW.splitlines():
+        if ln == MEGA_ALLOW_MARKER:
+            active = True
+            continue
+        if active and ln.strip():
+            parts = split_rule(ln)
+            rows.append((parts[0], parts[1]))
+    return rows
+
+
+def _migrate_allow(path):
+    """Add the new MEGA defaults once to an existing allow-list. Later removals by the user stay removed."""
+    path = Path(path)
+    try:
+        if path.is_symlink():
+            return
+        old = path.read_text(errors="replace")
+    except FileNotFoundError:
+        return
+    if MEGA_ALLOW_MARKER in old.splitlines():
+        return
+    existing = []
+    for ln in old.splitlines():
+        try:
+            parts = split_rule(ln)
+        except ValueError:
+            continue
+        if len(parts) == 2:
+            existing.append((parts[0].lower(), parts[1].lower().rstrip(".")))
+    add = [MEGA_ALLOW_MARKER]
+    for prog, dest in _mega_additions():
+        if (prog.lower(), dest.lower()) not in existing:
+            add.append(f"{shlex.quote(prog)}  {dest}")
+    private_write(path, old + ("\n" if old and not old.endswith("\n") else "") + "\n" + "\n".join(add) + "\n")
+
+
+@contextlib.contextmanager
+def _allow_migration_lock():
+    common.CONF_DIR.mkdir(parents=True, exist_ok=True)
+    path = common.CONF_DIR / ".outbound-allow-migration.lock"
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def load_lists():
     allow, tele, warnings = [], [], []
+    try:
+        if allow_file().is_file():
+            text = allow_file().read_text(errors="replace")
+            if MEGA_ALLOW_MARKER not in text.splitlines():
+                try:
+                    with _allow_migration_lock():
+                        _migrate_allow(allow_file())
+                except OSError:
+                    pass
+    except OSError:
+        pass
     for path, default, kind in ((allow_file(), DEFAULT_ALLOW, "allow"),
                                 (telemetry_file(), DEFAULT_TELEMETRY, "telemetry")):
         for n, ln in enumerate(_list_text(path, default).splitlines(), 1):
@@ -660,8 +819,11 @@ def conn_line(c):
         s += f"  [{up}]"
     if c.state != "connected":
         s += f"  ({c.state})"
+    from . import outbound_grouping as og
     if c.level == "telemetry":
         s += "  ** WARNING: " + c.reason + " **"
+    elif og.is_private(c.remote_ip):
+        s += "  (" + og.PRIVATE_LABEL + ")"
     elif c.level == "allowed":
         s += "  (allowed)"
     return s
@@ -671,10 +833,56 @@ def list_lines(conns, warnings=()):
     lines = ["Outbound Watch - programs connecting to other computers (right now)"]
     if not conns:
         lines.append("No outgoing connections found right now.")
-    for g in grouped(conns):
-        lines += ["", group_title(g[0])]
+    groups = grouped(conns)
+
+    def parent_of(g):
+        info = g[0].friendly or {}
+        if info.get("category") == outbound_apps.GAMES:
+            return info.get("launcher", "")
+        if info.get("category") == outbound_apps.VR_TOOLS:
+            return info.get("launcher", "")
+        return ""
+
+    children = {}
+    for g in groups:
+        parent = parent_of(g)
+        if parent and parent != g[0].app_id:
+            children.setdefault(parent, []).append(g)
+
+    def emit(g, indent=""):
+        lines.extend(["", indent + group_title(g[0])])
         for c in sorted(g, key=lambda x: (x.level != "telemetry", x.destination, x.remote_ip, x.remote_port, x.pid)):
-            lines.append(conn_line(c))
+            lines.append(indent + conn_line(c))
+
+    emitted = set()
+
+    def emit_children(parent):
+        if parent in emitted:
+            return
+        emitted.add(parent)
+        for child in children.get(parent, []):
+            emit(child, "    ")
+
+    shown_parents = {g[0].app_id for g in groups
+                     if (g[0].friendly or {}).get("category") == outbound_apps.LAUNCHERS or
+                     (g[0].friendly or {}).get("kind") == "vr"}
+    for g in groups:
+        parent = parent_of(g)
+        if parent and parent != g[0].app_id:
+            if parent not in shown_parents and parent not in emitted:
+                info = g[0].friendly or {}
+                name = info.get("launcher_name") or parent
+                category = outbound_apps.VR_TOOLS if (info.get("category") == outbound_apps.VR_TOOLS) else \
+                    outbound_apps.LAUNCHERS
+                if category == outbound_apps.VR_TOOLS:
+                    lines.extend(["", f"{clean(name)}  [Virtual reality]"])
+                else:
+                    lines.extend(["", f"{clean(name)}  [{category}]  (launcher itself: no outgoing connections now)"])
+                emit_children(parent)
+            continue
+        emit(g)
+        if g[0].app_id in shown_parents:
+            emit_children(g[0].app_id)
     lines += ["", f"Result: {len(conns)} connection(s), "
               f"{sum(c.level == 'telemetry' for c in conns)} to known telemetry destinations."]
     lines += list(warnings)
@@ -716,6 +924,8 @@ def ensure_lists():
                 f.write(text)
         except FileExistsError:
             pass                             # keep the user's own edits
+    with _allow_migration_lock():
+        _migrate_allow(allow_file())
 
 
 @contextlib.contextmanager
@@ -781,9 +991,50 @@ def remove_manual(key):
 class Recorder:
     def __init__(self, notify_fn=None):
         self.notify_fn = notify_fn
+        self.waiting = {}
 
-    def record(self, conns):
+    def record(self, conns, flush=False):
+        from . import outbound_explain as ex, outbound_grouping as og
         events = []
+        cache = ex.read_cache()
+        ranges = og.Ranges(cache)
+        conns = list(conns)
+
+        def identity(c):
+            return og.identify(c.remote_ip, c.hostname, c.destination, cache, ranges)
+
+        if getattr(self, "defer_lookups", False) and getattr(self, "background_lookups", False) and ex.automatic_lookups():
+            # Give unknown public addresses a short chance to report their owner before announcing them.
+            now = time.monotonic()
+            merged = {}
+
+            def ck(c):
+                return (c.app_id or c.program, c.user, c.remote_ip, c.hostname, c.level)
+
+            for key, (_, c) in self.waiting.items():
+                merged[key] = c
+            for c in conns:
+                merged[ck(c)] = c
+            ready, ask = [], []
+            for key, c in merged.items():
+                info = identity(c)
+                a = og.address(c.remote_ip)
+                cached = cache.get(str(a), {}) if a is not None else {}
+                if (not flush and c.level != "telemetry" and info["key"].startswith("ip:") and
+                        a is not None and a.is_global and cached.get("status") not in ("failed", "ok")):
+                    since = self.waiting.get(key, (now, c))[0]
+                    if now - since < 15:
+                        self.waiting[key] = (since, c)
+                        ask.append(c.remote_ip)
+                        continue
+                self.waiting.pop(key, None)
+                ready.append(c)
+            if ask:
+                ex.request_lookups(ask)
+            conns = ready
+            cache = ex.read_cache() or cache
+            ranges = og.Ranges(cache)
+
         with locked():
             p = state_file()
             try:
@@ -797,34 +1048,87 @@ class Recorder:
                 seen = {}
             seen = {k: v for k, v in seen.items() if isinstance(v, dict)}
             changed = False
+            by_group = {}
+            for other, v in seen.items():
+                entry = {"key": other, "v": v, "ids": set(), "ips": set(v.get("ips") or [])}
+                saved = v.get("identity")
+                ips = list(v.get("ips") or [])
+                dest = str(v.get("destination") or "")
+                if saved:
+                    entry["ids"].update(v.get("identities") or [saved])
+                else:
+                    host = dest if og.address(dest) is None else ""
+                    entry["ids"].add(og.identify(ips[0] if ips else dest, host, host, cache, ranges)["key"])
+                for ip in ips if not saved else ():
+                    # Legacy records may have saved only an IP; use newer cached information too.
+                    ident = og.identify(ip, "", "", cache, ranges)["key"]
+                    entry["ids"].add(ident)
+                by_group.setdefault(v.get("group"), []).append(entry)
+
             for c in conns:
                 group = json.dumps([c.app_id or c.program, c.user])
                 dest = c.destination
-                k = json.dumps([c.app_id or c.program, c.user, dest])
-                matches = [k] if k in seen else []
-                for other, v in seen.items():
-                    if other != k and v.get("group") == group and (
-                        (c.remote_ip in v.get("ips", []) and (v.get("destination") == c.remote_ip or
-                                                              dest == c.remote_ip))):
-                        matches.append(other)
-                escalated = c.level == "telemetry" and matches and not any(
-                    seen[m].get("level") == "telemetry" for m in matches)
-                if matches and not escalated:
-                    v = seen[matches[0]]
-                    if c.remote_ip not in v.setdefault("ips", []) and len(v["ips"]) < 64:
-                        v["ips"].append(c.remote_ip)
+                info = identity(c)
+                ident = info["key"]
+                bucket = by_group.setdefault(group, [])
+                matches = []
+                for entry in bucket:
+                    v = entry["v"]
+                    same = ident in entry["ids"]
+                    if not same and c.remote_ip in entry["ips"]:
+                        # The same address may first appear before reverse DNS or owner data arrives.
+                        same = (ident.startswith("ip:") or
+                                any(x.startswith("ip:") for x in entry["ids"]))
+                    if same:
+                        matches.append(entry)
+
+                if c.level == "telemetry":
+                    tele_key = str(c.reason or dest)
+                    tele_matches = [m for m in matches if tele_key in
+                                    (m["v"].get("telemetry") or
+                                     ([tele_key] if m["v"].get("level") == "telemetry" else []))]
+                    if tele_matches:
+                        matches = tele_matches
+                        fresh = False
+                    else:
+                        fresh = True
+                else:
+                    fresh = not matches
+
+                if not fresh:
+                    entry = matches[0]
+                    v = entry["v"]
+                    if ident not in entry["ids"]:
+                        entry["ids"].add(ident)
+                        v["identity"] = v.get("identity") or ident
+                        v["identities"] = sorted(entry["ids"])
                         changed = True
+                    if c.remote_ip not in entry["ips"] and len(entry["ips"]) < 64:
+                        entry["ips"].add(c.remote_ip)
+                        v.setdefault("ips", []).append(c.remote_ip)
+                        changed = True
+                        # Save further addresses for reference, without announcing them.
+                        quiet = self._record_data(c, info)
+                        quiet["quiet"] = True
+                        self._write(quiet)
                     continue
-                rec = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                       "program": c.program, "app_id": c.app_id, "pid": c.pid, "user": c.user,
-                       "proto": c.proto, "remote_ip": c.remote_ip, "remote_port": c.remote_port,
-                       "destination": dest, "hostname": c.hostname, "known_hosts": list(c.known_hosts),
-                       "flatpak": c.flatpak, "level": c.level, "reason": c.reason, "mode": c.mode,
-                       "app_info": {k: clean(str(c.friendly[k])) for k in
-                                    ("category", "description", "store", "source", "kind")
-                                    if c.friendly and c.friendly.get(k)}}
+
+                rec = self._record_data(c, info)
                 self._write(rec)
-                seen[k] = {"group": group, "destination": dest, "level": c.level, "ips": [c.remote_ip]}
+                k = json.dumps([c.app_id or c.program, c.user, dest])
+                if k in seen:
+                    k = json.dumps([c.app_id or c.program, c.user,
+                                    f"{c.level}:{rec.get('reason') if c.level == 'telemetry' else ''}:{ident}"])
+                    base, n = k, 1
+                    while k in seen:
+                        n += 1
+                        k = json.dumps([c.app_id or c.program, c.user, f"{ident}:{n}"])
+                v = {"group": group, "destination": dest, "level": c.level, "ips": [c.remote_ip],
+                     "identity": ident, "identities": [ident]}
+                if c.level == "telemetry":
+                    v["telemetry"] = [str(c.reason or dest)]
+                seen[k] = v
+                bucket.append({"key": k, "v": v, "ids": {ident}, "ips": {c.remote_ip}})
                 changed = True
                 events.append(rec)
             if changed:
@@ -843,10 +1147,26 @@ class Recorder:
                 private_write(inventory_file(), json.dumps(inv))
         if events:
             if getattr(self, "background_lookups", False):
-                from . import outbound_explain as ex
                 ex.request_lookups([e["remote_ip"] for e in events if ex.needs_lookup(e)])
             self._notify(events)
+        elif self._notification_file().exists():
+            self._notify([])
         return events
+
+    @staticmethod
+    def _record_data(c, info):
+        from . import outbound_grouping as og
+        return {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "program": c.program, "app_id": c.app_id, "pid": c.pid, "user": c.user,
+                "proto": c.proto, "remote_ip": c.remote_ip, "remote_port": c.remote_port,
+                "destination": c.destination, "hostname": c.hostname, "known_hosts": list(c.known_hosts),
+                "flatpak": c.flatpak, "level": c.level,
+                "reason": og.PRIVATE_LABEL if info["private"] and c.level != "telemetry" else c.reason,
+                "mode": c.mode,
+                "app_info": {k: clean(str(c.friendly[k])) for k in
+                             ("category", "description", "store", "source", "kind", "app_type")
+                             if c.friendly and c.friendly.get(k)},
+                "organisation": info["key"], "organisation_label": og.label(info, c.hostname)}
 
     @staticmethod
     def _write(rec):
@@ -860,36 +1180,136 @@ class Recorder:
         with _open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND) as f:
             f.write(json.dumps(rec) + "\n")
 
+    @staticmethod
+    def _notification_file():
+        return common.STATE_DIR / "outbound-notifications.json"
+
+    @staticmethod
+    def _notifiable(e):
+        from . import outbound_grouping as og
+        if og.is_private(e.get("remote_ip")):
+            return False
+        if e.get("level") == "telemetry":
+            return True
+        if e.get("level") != "new" or e.get("mode") == "granted":
+            return False
+        # Browsers use the Browser profile: record normally, notify only about telemetry.
+        return not og.is_browser(e)
+
     def _notify(self, events):
         from . import outbound_explain as ex
         fn = self.notify_fn or (lambda t, b, u: common.notify(t, b, urgency=u))
-        # Granted programs are always allowed: record them quietly. Telemetry still warns.
-        tele = [e for e in events if e["level"] == "telemetry"]
-        new = [e for e in events if e["level"] == "new" and e.get("mode") != "granted"]
-        cache = ex.read_cache() if (tele or new) else {}
-        inv = load_inventory() if (tele or new) else {}
-        for items, title, urgency in (
-            (tele, "Linux Guard WARNING: telemetry destination", "critical"),
-            (new, "Linux Guard: new outgoing connection", "normal"),
-        ):
-            shown = items if len(items) <= 3 else items[:2]
-            for e in shown:
+        path = self._notification_file()
+        eligible = [e for e in events if self._notifiable(e)]
+        if not eligible and not path.exists():
+            return
+        send = []
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lockpath = path.with_suffix(".lock")
+        fd = os.open(str(lockpath), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                state = json.loads(path.read_text())
+                if not isinstance(state, dict):
+                    raise ValueError()
+            except FileNotFoundError:
+                state = {}
+            except ValueError:
+                state = {}
+            state = {k: v for k, v in state.items() if isinstance(v, dict)}
+            changed = bool(eligible)
+            for e in eligible:
+                key = json.dumps([e.get("app_id") or e.get("program"), e.get("user", "")])
+                slot = state.setdefault(key, {"last": None, "pending": []})
+                pending = slot.setdefault("pending", [])
+                if len(pending) < 200:
+                    # Telemetry warnings come first in a combined notification.
+                    if e.get("level") == "telemetry":
+                        pending.insert(0, e)
+                    else:
+                        pending.append(e)
+                elif e.get("level") == "telemetry":
+                    pending.insert(0, e)
+                    pending.pop()
+            now = time.time()
+            for key in list(state):
+                slot = state[key]
+                last = slot.get("last")
+                pending = [e for e in slot.get("pending", []) if isinstance(e, dict) and self._notifiable(e)]
+                if len(pending) != len(slot.get("pending", [])):
+                    slot["pending"] = pending
+                    changed = True
+                ready = not isinstance(last, (int, float)) or now - last >= 60 or now < last
+                if pending and ready:
+                    from . import outbound_control
+                    try:
+                        policy = outbound_control.load_policy()
+                    except (RuntimeError, OSError, ValueError):
+                        policy = None
+                    if policy is not None:
+                        pending = [e for e in pending if e.get("level") == "telemetry" or
+                                   outbound_control.mode_for(policy, e.get("app_id") or "",
+                                                             e.get("program") or "") != "granted"]
+                    if pending:
+                        send.append(pending)
+                        slot["last"] = now
+                    slot["pending"] = []
+                    changed = True
+                elif not pending and ready:
+                    del state[key]
+                    changed = True
+            if changed:
+                private_write(path, json.dumps(state))
+        finally:
+            os.close(fd)
+
+        if not send:
+            return
+        send.sort(key=lambda items: not any(e.get("level") == "telemetry" for e in items))
+        cache = ex.read_cache()
+        inv = load_inventory()
+        for items in send:
+            telemetry = any(e.get("level") == "telemetry" for e in items)
+            title = ("Linux Guard WARNING: telemetry destination" if telemetry else
+                     "Linux Guard: new outgoing connection")
+            urgency = "critical" if telemetry else "normal"
+            if len(items) == 1:
+                e = items[0]
                 body = chr(10).join(html.escape(x) for x in ex.explain(e, cache=cache, inventory=inv, brief=True))
-                if self.notify_fn is None:
-                    ex.notify(title, body, urgency, e)
-                else:
-                    fn(title, body, urgency)
-            rest = items[len(shown):]
-            if rest:
-                lines = [f"{ex.title(e, inv)} -> {ex.destination(e, cache)}" for e in rest[:3]]
-                if len(rest) > 3:
-                    lines.append(f"and {len(rest) - 3} more. See: linux-guard outbound report")
-                t2 = f"{title} ({len(rest)} more)"
+            else:
+                normal = [x for x in items if x.get("level") != "telemetry"]
+                warnings = [x for x in items if x.get("level") == "telemetry"]
+                name = clean(str(items[0].get("program") or "A program"))
+                summary = []
+                if warnings:
+                    summary.append(f"{name} contacted {len(warnings)} telemetry "
+                                   f"{'destination' if len(warnings) == 1 else 'destinations'}")
+                if normal:
+                    phrase = f"{len(normal)} new {'company or domain' if len(normal) == 1 else 'companies or domains'}"
+                    # All known organisations read naturally as companies.
+                    if all(str(x.get("organisation", "")).startswith("org:") for x in normal):
+                        phrase = f"{len(normal)} new {'company' if len(normal) == 1 else 'companies'}"
+                    summary.append(("and " if warnings else name + " contacted ") + phrase)
+                lines = [" ".join(summary)]
+                for x in items[:5]:
+                    lines.append(ex.destination(x, cache))
+                if len(items) > 5:
+                    lines.append(f"and {len(items) - 5} more. See: linux-guard outbound report")
                 body = chr(10).join(html.escape(x) for x in lines)
-                if self.notify_fn is None:
-                    ex.notify(t2, body, urgency, {"group_events": rest})
-                else:
-                    fn(t2, body, urgency)
+                e = {"group_events": items}
+                title = ("Linux Guard WARNING: telemetry destinations" if telemetry else
+                         f"Linux Guard: {name} contacted {len(items)} new destinations")
+            from . import outbound_alerts
+            try:
+                alert = outbound_alerts.add(title, body, urgency, items)
+                e = dict(e, alert_id=alert["id"])
+            except OSError:
+                pass                     # still show the notification if saving history fails
+            if self.notify_fn is None:
+                ex.notify(title, body, urgency, e)
+            else:
+                fn(title, body, urgency)
 
 
 def read_history():
@@ -915,6 +1335,14 @@ def event_lines(e):
     dest = clean(e.get("destination", ""))
     remote = endpoint(clean(e.get("remote_ip", "")), e.get("remote_port", ""))
     name = f"{dest} ({remote})" if dest != e.get("remote_ip") else remote
+    if e.get("organisation_label"):
+        friendly = clean(str(e["organisation_label"]))
+        if friendly == e.get("remote_ip"):
+            pass
+        elif e.get("organisation") == "private":
+            name = f"{friendly}: {remote}"
+        else:
+            name = friendly
     s = (f"{clean(e.get('time', ''))}  {mark}  {clean(e.get('program', ''))} "
          f"(PID {e.get('pid') or 'unknown'}, user {clean(e.get('user', ''))}) -> {name}  "
          f"{clean(e.get('proto', '')).upper()}")
@@ -924,7 +1352,7 @@ def event_lines(e):
 
 
 def report_lines():
-    hist = read_history()
+    hist = [e for e in read_history() if not e.get("quiet")]
     if not hist:
         return ["Outbound Watch report: nothing recorded yet.",
                 "Turn on the background watch with:  linux-guard outbound on",
@@ -964,6 +1392,7 @@ def run_watch(out=print, interval=5.0, count=0, include_local=False, dns=True, b
     rec = Recorder()
     from . import outbound_explain as ex
     rec.background_lookups = bool(dns)
+    rec.defer_lookups = bool(dns)
     n, told = 0, []
     if not background:
         out(f"Watching outgoing connections every {interval:g} seconds. New destinations are saved in "
@@ -986,6 +1415,15 @@ def run_watch(out=print, interval=5.0, count=0, include_local=False, dns=True, b
             out(f"Outbound Watch error: {e}")
         n += 1
         if count and n >= count:
+            if rec.waiting:
+                deadline = time.monotonic() + 3
+                while rec.waiting and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    for e in rec.record([]):
+                        out(event_lines(e))
+                if rec.waiting:
+                    for e in rec.record([], flush=True):
+                        out(event_lines(e))
             return 0
         time.sleep(interval)
 
@@ -1126,6 +1564,6 @@ def game_rows(conns, catalog=None, include_apps=False):
         l = cat.games.get(g.get("launcher", ""))
         rows.append({"game": g, "mode": outbound_control.mode_for(policy, g["id"], g["name"]),
                      "launcher": l["name"] if l else "", "connections": by.get(g["id"], [])})
-    order = {"game": 0, "launcher": 1, "vr": 2, "app": 3}
+    order = {"game": 0, "launcher": 1, "vr": 2, "vr-tool": 3, "companion": 4, "tool": 5, "app": 6}
     rows.sort(key=lambda r: (order.get(r["game"].get("kind"), 4), r["game"]["name"].lower()))
     return rows

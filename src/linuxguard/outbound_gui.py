@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH OpenSSL-exception
 # Copyright (C) 2026 David Watters
 """Outbound Watch tab: every program and every game, with its connections and outbound setting."""
-import os
+import os, time
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QLineEdit,
                                QTabWidget, QTreeWidget, QTreeWidgetItem, QFileDialog, QMessageBox,
                                QPlainTextEdit, QDialog, QDialogButtonBox, QAbstractItemView, QHeaderView)
@@ -25,6 +25,10 @@ class _Job(QThread):
             self.result.emit(self.fn())
         except Exception as e:
             self.failed.emit(str(e))
+
+
+def time_now():
+    return time.time()
 
 
 def _icon(name):
@@ -103,12 +107,28 @@ class OutboundPanel(QWidget):
         self.game_tree.setHeaderLabels(["Game / launcher / destination", "Store / details", "Mode", "Badge"])
         self.views.addTab(self.all_tree, "All programs")
         self.views.addTab(self.game_tree, "Games")
+        self.alerts_tree = QTreeWidget()
+        self.alerts_tree.setHeaderLabels(["Time", "Alert", "Details"])
+        self.alerts_tree.setRootIsDecorated(False)
+        self.alerts_tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.alerts_tree.setColumnWidth(0, 190)
+        self.alerts_tree.setColumnWidth(1, 280)
+        self.alerts_tree.setToolTip("The last 50 notifications. Click an alert to open that program and destination.")
+        self.views.addTab(self.alerts_tree, "Recent alerts")
+        self.pending_alert = None
         lay.addWidget(self.views, 1)
 
         self.details = QLabel("Press Refresh to see current connections.")
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
-        lay.addWidget(self.details)
+        self.details_icon = QLabel()
+        self.details_icon.setFixedSize(48, 48)
+        self.details_icon.setAlignment(Qt.AlignCenter)
+        self.details_icon.hide()
+        detail_row = QHBoxLayout()
+        detail_row.addWidget(self.details_icon, 0, Qt.AlignTop)
+        detail_row.addWidget(self.details, 1)
+        lay.addLayout(detail_row)
         from PySide6.QtCore import QTimer
         self.detail_timer = QTimer(self)
         self.detail_timer.setInterval(1500)
@@ -150,6 +170,13 @@ class OutboundPanel(QWidget):
         self.control_label.setWordWrap(True)
         lay.addWidget(self.control_label)
 
+        self.alerts_tree.itemClicked.connect(self._alert_clicked)
+        self.alerts_tree.itemActivated.connect(self._alert_clicked)
+        self.alert_timer = QTimer(self)
+        self.alert_timer.setInterval(3000)
+        self.alert_timer.timeout.connect(self.refresh_alerts)
+        self.alert_timer.start()
+        self.refresh_alerts()
         self.category.currentIndexChanged.connect(self.render)
         self.search.textChanged.connect(self.render)
         self.views.currentChanged.connect(self._selection)
@@ -205,9 +232,10 @@ class OutboundPanel(QWidget):
 
     def refresh(self):
         def work():
+            from . import outbound_icons
             cat = outbound.get_catalog(refresh=True)
             conns, warnings = outbound.snapshot(catalog=cat)
-            return {"all": outbound.all_programs(conns, cat),
+            return {"all": outbound_icons.decorate(outbound.all_programs(conns, cat), cat),
                     "games": outbound.game_rows(conns, cat),
                     "warnings": warnings, "control": control.status(),
                     "watch": outbound.service_status(), "history": outbound.read_history()}
@@ -219,6 +247,7 @@ class OutboundPanel(QWidget):
         self.data = data
         if "watch" in data:
             self.show_watch(data["watch"])
+        self.refresh_alerts()
         st = data.get("control") or {}
         self.control_label.setText(" ".join(control.status_lines(st)))
         self.b_on.setEnabled(not st.get("enabled"))
@@ -229,6 +258,9 @@ class OutboundPanel(QWidget):
         if data.get("warnings"):
             text += "  " + " ".join(data["warnings"])
         self.details.setText(text)
+        if self.pending_alert is not None:
+            alert, self.pending_alert = self.pending_alert, None
+            self._show_alert(alert, loaded=True)
 
     def _passes(self, r):
         from .outbound_cli import matches_search
@@ -251,8 +283,11 @@ class OutboundPanel(QWidget):
             up = outbound.update_destination(c)
             if up:
                 badge = (badge + "; " if badge else "") + "Linux system update/upgrade"
+            from . import outbound_grouping as og
+            if og.is_private(c.remote_ip):
+                names = (names + "  " if names else "") + "(" + og.PRIVATE_LABEL + ")"
             child = QTreeWidgetItem([c.remote, f"{c.proto.upper()}  {names}".strip(), "", badge])
-            tip = outbound.conn_line(c).strip()
+            tip = f"Full address: {c.remote}\n" + outbound.conn_line(c).strip()
             for i in range(4):
                 child.setToolTip(i, tip)
                 if c.level == "telemetry":
@@ -262,16 +297,43 @@ class OutboundPanel(QWidget):
                                           "event": outbound_explain.as_event(c)})
             parent.addChild(child)
 
+    def _included(self, r):
+        if self._passes(r):
+            return True
+        # Filtering by launchers also shows the games under the matching launchers.
+        from .outbound_cli import matches_search
+        if self.data and self.category.currentData() in (outbound_apps.LAUNCHERS, outbound_apps.VR_TOOLS):
+            parent = next((x for x in self.data["all"] if x.get("id") == r.get("launcher")), None)
+            if parent and self._passes(parent):
+                q = self.search.text()
+                return not q or matches_search(parent, q) or matches_search(r, q)
+        return False
+
     def render(self, *_):
         if self.data is None:
             return
+        if not self.data.get("_icons_resolved"):
+            from . import outbound_icons
+            # Use a separate index only when this panel's background refresh has not already resolved icons.
+            resolver = None
+            try:
+                cached = outbound._catalog.get("obj")
+                resolver = outbound_icons.get_resolver(cached) if cached is not None else None
+                if resolver is None:
+                    resolver = outbound_icons.get_resolver(outbound.get_catalog())
+                for row in self.data.get("all", []):
+                    row["icon"] = resolver.resolve(row)
+            except (OSError, ValueError, RuntimeError):
+                pass
+            self.data["_icons_resolved"] = True
         from .outbound_games import labels
+        from . import outbound_games
         self.all_tree.clear()
         self.game_tree.clear()
         groups = {}
-        for r in self.data["all"]:
-            if not self._passes(r):
-                continue
+        items = {}
+        visible = [r for r in self.data["all"] if self._included(r)]
+        for r in visible:
             cat = r["category"]
             if cat not in groups:
                 g = QTreeWidgetItem([cat, "", "", ""])
@@ -282,37 +344,127 @@ class OutboundPanel(QWidget):
             badge = "NEW / never seen before" if r.get("never_seen") else ""
             if any(c.level == "telemetry" for c in r["connections"]):
                 badge = (badge + "; " if badge else "") + "WARNING: telemetry"
-            it = QTreeWidgetItem([r["name"], r["description"], outbound.MODE_TEXT.get(r["mode"], r["mode"]), badge])
+            label = outbound_apps.display_category(r)
+            description = r["description"]
+            if label:
+                redundant = description.rstrip(".").lower() == label.rsplit(" (", 1)[0].lower()
+                description = label if redundant or not description else f"{label} - {description}"
+            from . import outbound_grouping as og
+            mode_text = outbound.MODE_TEXT.get(r["mode"], r["mode"])
+            if r.get("mode") == "watch" and og.is_browser(r):
+                mode_text = "Browser"
+            it = QTreeWidgetItem([r["name"], description, mode_text, badge])
             it.setIcon(0, _icon(r.get("icon", "")))
             for i in range(4):
                 it.setToolTip(i, it.text(i))
             it.setData(0, Qt.UserRole, {"row": r, "ip": ""})
-            groups[cat].addChild(it)
+            items[r["id"]] = it
             self._add_connections(it, r)
             if r["connections"]:
                 it.setExpanded(True)
 
+        parents = {}
+        for r in visible:
+            parent_id = r.get("launcher", "")
+            parent = items.get(parent_id)
+            if parent is not None and parent_id != r["id"]:
+                pdata = parent.data(0, Qt.UserRole)["row"]
+                if (pdata.get("category") == outbound_apps.LAUNCHERS and
+                        r.get("category") == outbound_apps.GAMES) or (
+                        r.get("category") == outbound_apps.VR_TOOLS and pdata.get("kind") == "vr"):
+                    parents[r["id"]] = parent
+        for r in visible:
+            it = items[r["id"]]
+            parent = parents.get(r["id"])
+            if parent is not None:
+                parent.addChild(it)
+                parent.setExpanded(True)
+            else:
+                groups[r["category"]].addChild(it)
+        for cat, group in list(groups.items()):
+            if group.childCount() == 0:
+                idx = self.all_tree.indexOfTopLevelItem(group)
+                if idx >= 0:
+                    self.all_tree.takeTopLevelItem(idx)
+
         meta = {r["id"]: r for r in self.data["all"]}
+        game_items = {}
+        entries = []
         for g in self.data["games"]:
             game = g["game"]
             r = meta.get(game["id"])
-            if r is None or not self._passes(r):
+            if r is None or not self._included(r):
                 continue
             detail = ", ".join(labels(game))
+            kind = game.get("kind")
+            if kind == "launcher":
+                detail = "Game launcher - " + detail
+            elif kind == "companion":
+                detail = "Game companion - " + detail
+            elif kind == "tool":
+                detail = "Steam compatibility tool - " + detail
+            elif kind == "vr-tool":
+                detail = "VR tools - " + detail
+            if game.get("companion_for") == "rsi:starcitizen":
+                detail += " - for Star Citizen"
             if g["launcher"]:
-                detail += " - launcher: " + g["launcher"]
+                detail += (" - used with: " if kind == "vr-tool" else " - launcher: ") + g["launcher"]
             badge = "NEW / never seen before" if r.get("never_seen") else ""
             it = QTreeWidgetItem([game["name"], detail, outbound.MODE_TEXT.get(g["mode"], g["mode"]), badge])
             it.setIcon(0, _icon(r.get("icon", "")))
             for i in range(4):
                 it.setToolTip(i, it.text(i))
             it.setData(0, Qt.UserRole, {"row": r, "ip": "", "source": game.get("source", "")})
-            self.game_tree.addTopLevelItem(it)
+            game_items[game["id"]] = it
             self._add_connections(it, r)
             it.setExpanded(bool(r["connections"]))
+            entries.append(game)
+
+        children = {}
+        roots = []
+        for game in entries:
+            parent_id = game.get("launcher", "")
+            parent = game_items.get(parent_id)
+            pg = next((x for x in entries if x["id"] == parent_id), None) if parent is not None else None
+            if pg and parent_id != game["id"] and (
+                    (pg.get("kind") == "launcher" and game.get("kind") in ("game", "vr")) or
+                    (pg.get("kind") == "vr" and game.get("kind") == "vr-tool")):
+                children.setdefault(parent_id, []).append(game)
+            else:
+                roots.append(game)
+        roots.sort(key=lambda x: (0 if x.get("kind") == "launcher" and x["id"] in children else
+                                  2 if x.get("kind") in ("companion", "tool") else 1))
+        companion_group = None
+        compat_group = None
+        for game in roots:
+            it = game_items[game["id"]]
+            if game.get("kind") in ("companion", "tool"):
+                if companion_group is None:
+                    companion_group = QTreeWidgetItem(["Game companions & tools", "", "", ""])
+                    companion_group.setIcon(0, _icon(outbound_apps.CAT_ICON.get(outbound_apps.COMPANIONS, "")))
+                    self.game_tree.addTopLevelItem(companion_group)
+                    companion_group.setExpanded(True)
+                if game.get("kind") == "tool":
+                    if compat_group is None:
+                        compat_group = QTreeWidgetItem([outbound_apps.COMPAT, "", "", ""])
+                        compat_group.setIcon(0, _icon(outbound_apps.CAT_ICON.get(outbound_apps.COMPAT, "")))
+                        companion_group.addChild(compat_group)
+                        compat_group.setExpanded(True)
+                    compat_group.addChild(it)
+                else:
+                    companion_group.addChild(it)
+            else:
+                self.game_tree.addTopLevelItem(it)
+            for child in children.get(game["id"], []):
+                it.addChild(game_items[child["id"]])
+            if children.get(game["id"]):
+                it.setExpanded(True)
 
     def selected(self):
-        t = self.all_tree if self.views.currentIndex() == 0 else self.game_tree
+        widget = self.views.currentWidget()
+        if widget is self.alerts_tree:
+            return None
+        t = self.all_tree if widget is self.all_tree else self.game_tree
         items = t.selectedItems()
         return items[0].data(0, Qt.UserRole) if items else None
 
@@ -328,9 +480,106 @@ class OutboundPanel(QWidget):
         if self._detail_ticks >= 120 or "looking up…" not in text:
             self.detail_timer.stop()
 
+    def refresh_alerts(self):
+        from . import outbound_alerts as alerts
+        if hasattr(self, "alert_timer") and self.sender() is self.alert_timer and not self.isVisible():
+            return
+        items = alerts.recent()
+        ids = [a.get("id") for a in items]
+        if ids == getattr(self, "_alert_ids", None):
+            return
+        self._alert_ids = ids
+        self.alerts_tree.clear()
+        for a in items:
+            body = str(a.get("body", ""))
+            it = QTreeWidgetItem([alerts.local_time(a), str(a.get("title", "")),
+                                  " | ".join(body.splitlines())])
+            it.setData(0, Qt.UserRole, a.get("id"))
+            from html import escape
+            tip = "<qt>" + escape(str(a.get("title", "")) + "\n" + body).replace("\n", "<br>") + "</qt>"
+            for i in range(3):
+                it.setToolTip(i, tip)
+            self.alerts_tree.addTopLevelItem(it)
+        self.views.setTabText(2, f"Recent alerts ({len(items)})" if items else "Recent alerts")
+
+    def _alert_clicked(self, item, *_):
+        if item is not None:
+            self.open_alert(item.data(0, Qt.UserRole))
+
+    def open_alert(self, alert_id):
+        from . import outbound_alerts
+        a = outbound_alerts.get(alert_id)
+        if a is not None:
+            self.refresh_alerts()
+            self._show_alert(a)
+
+    def _show_alert(self, alert, loaded=False):
+        events = [e for e in (alert.get("events") or []) if isinstance(e, dict)]
+        if not events:
+            return
+        e = events[0]
+        key = e.get("app_id") or ""
+        self.views.setCurrentWidget(self.all_tree)
+        if self.data is None:
+            self.pending_alert = alert
+            self.refresh()
+            from . import outbound_explain as ex
+            self.details.setText(str(alert.get("title", "")) + "\n" + str(alert.get("body", "")))
+            return
+        self.category.blockSignals(True)
+        self.search.blockSignals(True)
+        self.category.setCurrentIndex(0)
+        self.search.clear()
+        self.category.blockSignals(False)
+        self.search.blockSignals(False)
+        row = next((r for r in self.data.get("all", []) if r.get("id") == key), None)
+        if row is None and not loaded:
+            self.pending_alert = alert
+            self.refresh()
+            self.details.setText(str(alert.get("title", "")) + "\n" + str(alert.get("body", "")))
+            return
+        self.render()
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        program = connection = None
+        it = QTreeWidgetItemIterator(self.all_tree)
+        while it.value():
+            item = it.value()
+            data = item.data(0, Qt.UserRole)
+            if isinstance(data, dict) and data.get("row", {}).get("id") == key:
+                event = data.get("event")
+                if event:
+                    if event.get("remote_ip") == e.get("remote_ip"):
+                        connection = item
+                else:
+                    program = item
+            it += 1
+        target = connection or program
+        if target is not None:
+            # Closed connections are still shown exactly as they were when the alert happened.
+            data = dict(target.data(0, Qt.UserRole))
+            if len(events) > 1:
+                data["events"] = events
+            elif connection is None:
+                data["event"] = e
+                data["ip"] = e.get("remote_ip", "")
+                target.setData(0, Qt.UserRole, data)
+            parent = target.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            self.all_tree.clearSelection()
+            self.all_tree.setCurrentItem(target)
+            target.setSelected(True)
+            self.all_tree.scrollToItem(target)
+            self._selection()
+        else:
+            self.details.setText(str(alert.get("title", "")) + "\n" + str(alert.get("body", "")))
+
     def _events_for(self, s):
         from . import outbound_explain as ex
         r = s["row"]
+        if s.get("events"):
+            return list(s["events"])
         if s.get("event"):
             e = dict(s["event"])
             e["app_info"] = ex.metadata(r) or e.get("app_info") or {}
@@ -349,6 +598,19 @@ class OutboundPanel(QWidget):
             for i, e in enumerate(events[:3]):
                 part = first if i == 0 else ex.explain(e, cache=cache, brief=True)
                 lines += part[2:]
+                ip = outbound.clean(str(e.get("remote_ip") or ""))
+                if not ip and ex._address(e.get("destination")) is not None:
+                    ip = str(ex._address(e.get("destination")))
+                if ip:
+                    addr = ex._address(ip)
+                    cached = (cache.get(str(addr)) or {}) if addr is not None else {}
+                    hint = outbound_lookup.location_hint(e.get("hostname"), cached.get("reverse_dns"))
+                    if hint:
+                        lines.append(hint)
+                    if cached.get("refresh_time") and time_now() - float(cached["refresh_time"]) < ex.PENDING_SECONDS:
+                        lines.append("Looking up country: looking up…")
+                    address = outbound.endpoint(ip, e.get("remote_port")) if e.get("remote_port") not in (None, "") else ip
+                    lines.append(("IPv6 address: " if ":" in ip else "IP address: ") + address)
             if len(events) > 3:
                 lines.append(f"{len(events) - 3} more connection(s). Select one in the list to see it.")
         else:
@@ -376,6 +638,10 @@ class OutboundPanel(QWidget):
         text = self._details_text(r)
         self.details.setText(text)
         self._detail_text = text
+        icon = _icon(r.get("icon", ""))
+        self.details_icon.setPixmap(icon.pixmap(48, 48) if not icon.isNull() else QPixmap())
+        self.details_icon.setVisible(not icon.isNull())
+        self.details_icon.setToolTip(str(r.get("name", "")))
         self._detail_row = r
         if any(ex.needs_lookup(e) for e in self._detail_events):
             self._detail_ticks = 0
@@ -515,5 +781,6 @@ class OutboundPanel(QWidget):
 
     def stop(self):
         self.detail_timer.stop()
+        self.alert_timer.stop()
         if self.job is not None and self.job.isRunning():
             self.job.wait(8000)
