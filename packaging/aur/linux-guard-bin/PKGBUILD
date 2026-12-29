@@ -4,7 +4,7 @@
 # Linux Guard's "install", background services and in-app upgrade all work with the AppImage file.
 
 pkgname=linux-guard-bin
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)"
 arch=('x86_64')
@@ -32,7 +32,7 @@ options=('!strip' '!debug')  # the AppImage is a runtime + compressed squashfs; 
 source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/Linux-Guard-x86_64.AppImage"
         "linux-guard.sh")
 noextract=("Linux-Guard-${pkgver}-x86_64.AppImage")
-sha256sums=('dfe28f82ecbf311e4dfdb461019b78374d72b35eeac5c0cb5d48370945917b23'
+sha256sums=('aa15146b4f48b7565ba9df51d82fcecd9f843cba18964190956d109ba94b7469'
             'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938')
 
 prepare() {
