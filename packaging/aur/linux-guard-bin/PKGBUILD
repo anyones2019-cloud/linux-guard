@@ -3,10 +3,10 @@
 # The package installs the official AppImage as a file in /opt/linux-guard (not extracted), because
 # Linux Guard's "install", background services and in-app upgrade all work with the AppImage file.
 
-pkgname=linux-guard-bin
+pkgname=linux-guard
 pkgver=1.2.1
 pkgrel=1
-pkgdesc="Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)"
+pkgdesc="Linux Guard Sentinel (Arch edition): Desktop virus scanner (ClamAV, YARA), Downloads watch, email attachment check and firewall helper (AppImage)"
 arch=('x86_64')
 url="https://github.com/anyones2019-cloud/linux-guard"
 # The AppImage contains Linux Guard (GPL-2.0-only WITH OpenSSL-exception), ClamAV (GPL-2.0),
@@ -18,16 +18,31 @@ depends=('fuse2'            # the type 2 AppImage runtime mounts the AppImage wi
          'glib2'            # GLib (Qt / GIO)
          'dbus'             # session bus, notifications
          'fontconfig'
-         'libglvnd')        # libGL / libEGL for Qt
-optdepends=('ufw: firewall hardening on systems that use ufw (Ubuntu, Debian, Arch, CachyOS)'
+         'libglvnd'         # libGL / libEGL for Qt
+         'bash'             # AppRun and the firewall helper scripts
+         'libstdc++'        # C++ runtime for the bundled Python and Qt
+         'libgcc'
+         'freetype2'
+         'zlib'
+         'zstd'
+         'libx11'           # X11 and XCB for Qt
+         'libxcb'
+         'wayland'
+         'systemd'          # background user services and timers
+         'ca-certificates') # HTTPS for signature and release downloads
+optdepends=('nftables: optional Outbound Control (blocking outgoing connections)'
+            'python: system Python needed by the optional Outbound Control helper'
+            'sudo: firewall and Outbound Control changes from a terminal'
+            'iproute2: list listening ports in the security check-up'
+            'ufw: firewall hardening on systems that use ufw (Ubuntu, Debian, Arch, CachyOS)'
             'firewalld: firewall hardening on systems that use firewalld (Fedora, openSUSE)'
             'libnotify: desktop notifications (notify-send)'
-            'polkit: password window (pkexec) for Harden / Undo firewall'
+            'polkit: password window (pkexec) for firewall and Outbound Control changes'
             'libgtk-3: GTK 3 platform theme for Qt on GNOME-like desktops'
             'xdg-desktop-portal: desktop portal (colour scheme, file dialogs)')
 # ClamAV, Python, Qt/PySide6 and YARA are inside the AppImage, so they are not dependencies.
-provides=('linux-guard')
-conflicts=('linux-guard')
+conflicts=('linux-guard-bin')
+replaces=('linux-guard-bin')
 options=('!strip' '!debug')  # the AppImage is a runtime + compressed squashfs; stripping would break it
 source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/Linux-Guard-x86_64.AppImage"
         "linux-guard.sh")
@@ -40,6 +55,8 @@ prepare() {
   # so they always match the release. --appimage-extract needs no FUSE.
   cd "$srcdir"
   rm -rf squashfs-root
+  # Downloads are saved without the executable bit.
+  chmod +x "./Linux-Guard-${pkgver}-x86_64.AppImage"
   APPIMAGE_EXTRACT_AND_RUN=1 "./Linux-Guard-${pkgver}-x86_64.AppImage" --appimage-extract >/dev/null
 }
 
