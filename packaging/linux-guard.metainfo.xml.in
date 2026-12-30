@@ -50,6 +50,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.3" date="2026-12-30">
+      <description>
+        <p>Outbound Watch can name connections that used to show as unknown, and Identify system connections can remember short-lived and system-service connections. The version is shown under the Linux Guard name and in the window title. On Arch Linux, Linux Guard watches Arch news, lists .pacnew and .pacsave files, and can compare them side by side. The Arch package also adds pacman hooks for those checks.</p>
+      </description>
+    </release>
     <release version="1.2.2" date="2026-12-29">
       <description>
         <p>The version is shown under the Linux Guard name in the main window header and in the window title. On Arch Linux, Linux Guard watches Arch news, lists .pacnew and .pacsave files, and can compare them side by side. The Arch package also adds pacman hooks for those checks.</p>

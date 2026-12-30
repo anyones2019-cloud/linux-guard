@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.3 - 2026-12-30 (unreleased)
+## 1.2.3 - 2026-12-30
 
 **WHO MADE THAT CONNECTION?** Outbound Watch no longer leaves a bare "(unknown program)" when it can do better.
 A connection is often unnamed because the program closed before the list was read, or because the socket belongs to a system service whose files a normal user cannot inspect.
