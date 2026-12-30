@@ -728,6 +728,11 @@ class Daemon:
                     self.tick(force=True)
                     raise
                 return self.status()
+        if op == "owners":
+            log = getattr(self, "owner_log", None)
+            if log is None:
+                return {"ok": True, "owners": []}
+            return {"ok": True, "owners": log.for_user(self.uid)}
         if op == "status":
             with self.lock:
                 return self.status()
@@ -803,6 +808,23 @@ class Daemon:
             server.settimeout(0.5)
             t = threading.Thread(target=self.serve, args=(server,), daemon=True)
             t.start()
+            self.owner_log = None
+            try:
+                try:
+                    from . import outbound_names
+                except ImportError:
+                    import outbound_names
+                self.owner_log = outbound_names.OwnerLog()
+            except Exception:
+                outbound_names = None
+            if self.owner_log is not None:
+                def _sample():
+                    while not self.stop.wait(0.4):
+                        try:
+                            self.owner_log.sample()
+                        except Exception:
+                            pass
+                threading.Thread(target=_sample, daemon=True).start()
             while not self.stop.wait(INTERVAL):
                 self.tick()
         finally:
@@ -819,14 +841,57 @@ class Daemon:
                 pass
 
 
+
+def identify_only(uid):
+    """Remember connection owners without touching nftables or blocking."""
+    try:
+        from . import outbound_names
+    except ImportError:
+        import outbound_names
+    uid = int(uid)
+    folder = outbound_names.IDENTIFY_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o755)
+    log = outbound_names.OwnerLog()
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    path = outbound_names.identify_file(uid)
+    pidfile = folder / f"{uid}.pid"
+    pidfile.write_text(str(os.getpid()))
+    try:
+        while not stop.is_set():
+            try:
+                log.sample()
+                data = json.dumps({"owners": log.for_user(uid)})
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(data)
+                os.chown(tmp, uid, -1)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, path)
+            except Exception:
+                pass
+            stop.wait(0.4)
+    finally:
+        try:
+            pidfile.unlink()
+        except OSError:
+            pass
+    return 0
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--uid", type=int, required=True)
     ap.add_argument("--home", required=True)
+    ap.add_argument("--identify-only", action="store_true")
     a = ap.parse_args()
     if os.geteuid() != 0:
         print("This helper must run as root.", file=sys.stderr)
         return 1
+    if a.identify_only:
+        return identify_only(a.uid)
     d = Daemon(a.uid, a.home)
     signal.signal(signal.SIGTERM, lambda *_: d.stop.set())
     signal.signal(signal.SIGINT, lambda *_: d.stop.set())
@@ -844,3 +909,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

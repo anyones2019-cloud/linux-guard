@@ -481,3 +481,23 @@ network namespace, which does not affect this computer's firewall.
 
 To try the `outbound-watch` branch without changing an installed release, follow the
 [Bazzite test plan](OUTBOUND-WATCH-BAZZITE-TEST.md).
+
+
+## Naming connections that look unknown
+
+Outbound Watch used to show (unknown program) and "The program could not be identified; it may have closed already." when it could not match a socket to a running program.
+
+That happens when:
+
+- the program exits, and the socket stays for a moment in a closing state, often with no process left to inspect;
+- the socket belongs to a system service running as root, and a normal user cannot read that process's open files;
+- the process list and the socket list are read a moment apart, so a short-lived program is already gone.
+
+Linux Guard now:
+
+- remembers a socket's program for a short time, so a connection seen while the program was open keeps that name after it closes;
+- uses the socket's systemd cgroup, which ss can show without root, to name services such as NetworkManager, the Flatpak system helper, rpm-ostree, systemd-resolved and chronyd, and desktop apps such as Flatpak Brave;
+- if you choose Identify system connections..., starts an identify-only helper after one administrator password. That helper samples socket owners about every 0.4 seconds and shares only the program name, executable name, cgroup, user id and destination with your user. It does not turn blocking on and does not block system services. If Outbound Control is already running, its helper does the same sampling.
+- if a connection still cannot be named, shows System service (root) or Program already closed instead of a bare unknown. A destination hint, for example a shared Fastly or CloudFront address, is labelled possibly and is not treated as the program name.
+
+Some connections can still stay unnamed: a program that was never seen while it was open, when the cgroup does not name it and the identify helper is not running, and sockets that disappear before any sample.

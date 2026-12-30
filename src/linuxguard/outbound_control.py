@@ -272,6 +272,7 @@ def install_script(policy, catalog, uid=None, home=None):
         str(INSTALL / "outbound_games.py"): (here / "outbound_games.py").read_bytes(),
         str(INSTALL / "outbound_apps.py"): (here / "outbound_apps.py").read_bytes(),
         str(INSTALL / "outbound_helper.py"): (here / "outbound_helper.py").read_bytes(),
+        str(INSTALL / "outbound_names.py"): (here / "outbound_names.py").read_bytes(),
         str(UNIT_FILE): unit_text(uid, home, nft).encode(),
         str(STATE / "state.json"): json.dumps({"policy": policy, "catalog": catalog}).encode(),
         str(STATE / "owner.json"): json.dumps({"uid": uid}).encode(),

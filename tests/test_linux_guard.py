@@ -891,9 +891,9 @@ class T83Misc(unittest.TestCase):
 
     def test_status_reports_version(self):
         import linuxguard
-        self.assertEqual(linuxguard.__version__, "1.2.2")
+        self.assertEqual(linuxguard.__version__, "1.2.3")
         lines = cli.status_lines()
-        self.assertIn("1.2.2", lines[0])
+        self.assertIn("1.2.3", lines[0])
         self.assertTrue(any("Signature refresh" in l for l in lines))
 
     def test_watch_recent_files_and_overflow_event(self):
@@ -1771,7 +1771,7 @@ class T97BugReport(unittest.TestCase):
         home = str(common.HOME)
         self.assertEqual(cli.redact(f"{home}/Downloads/x and {home}"), "~/Downloads/x and ~")
         txt = cli.bug_report_text()
-        self.assertIn("Linux Guard 1.2.2", txt)
+        self.assertIn("Linux Guard 1.2.3", txt)
         self.assertIn("System:", txt)
         self.assertNotIn(home, txt)
 
@@ -2476,7 +2476,7 @@ class T112UpdateNotice(unittest.TestCase):
             except OSError:
                 pass
         self.u._checked_this_start = False
-        self.urls, self.api = [], {"tag_name": "v1.2.3", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.2.3"}
+        self.urls, self.api = [], {"tag_name": "v1.2.4", "html_url": "https://github.com/anyones2019-cloud/linux-guard/releases/tag/v1.2.4"}
         self._get = self.u._http_get
         self._notify = self.u.notify
         self.pops = []
@@ -2514,15 +2514,15 @@ class T112UpdateNotice(unittest.TestCase):
 
     def test_newer_release_is_found_once_and_notified_once(self):
         a = self.u.check(notify_user=True)
-        self.assertEqual(a["version"], "1.2.3")
-        self.assertEqual(self.pops, ["Linux Guard 1.2.3 is out"])
+        self.assertEqual(a["version"], "1.2.4")
+        self.assertEqual(self.pops, ["Linux Guard 1.2.4 is out"])
         self.u._checked_this_start = False
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 1)                      # same version: no second pop-up
-        self.api = {"tag_name": "v1.2.4"}
+        self.api = {"tag_name": "v1.2.5"}
         self.u.check(force=True, notify_user=True)
         self.assertEqual(len(self.pops), 2)                      # a newer one: a new pop-up
-        self.assertIn("1.2.4", self.pops[1])
+        self.assertIn("1.2.5", self.pops[1])
         self.assertIn("is out", self.u.status_line())
 
     def test_once_a_day_and_once_per_start(self):
@@ -2575,7 +2575,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_status_shows_the_line_and_cli_setting(self):
         self.u.check()
         lines = cli.status_lines()
-        self.assertTrue(any("Update check" in l and "1.2.3 is out" in l for l in lines), lines)
+        self.assertTrue(any("Update check" in l and "1.2.4 is out" in l for l in lines), lines)
         rc, out = quiet(cli.main, ["settings", "update-check", "off"])
         self.assertEqual(rc, 0, out)
         self.assertFalse(common.load_config()["update_check"])
@@ -2597,7 +2597,7 @@ class T112UpdateNotice(unittest.TestCase):
         old = os.environ.get("APPIMAGE")
         os.environ["APPIMAGE"] = str(Path(TMP_HOME) / "Applications" / "Linux-Guard-x86_64.AppImage")
         try:
-            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.2.3", "version": "1.2.3", "url": ""},
+            return self.u.self_update(out=lambda *a: None, fetch=lambda: {"tag": "v1.2.4", "version": "1.2.4", "url": ""},
                                       download=download, runner=runner, **kw)
         finally:
             if old is None:
@@ -2619,7 +2619,7 @@ class T112UpdateNotice(unittest.TestCase):
         self.assertEqual(ran[0][0][1], "install")
         self.assertFalse(ran[0][2])                              # the running AppImage's variables are not passed on
         self.assertEqual([c.rsplit("/", 1)[1] for c in calls], ["SHA256SUMS", "Linux-Guard-x86_64.AppImage"])
-        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.2.3/") for c in calls))
+        self.assertTrue(all(c.startswith("https://github.com/anyones2019-cloud/linux-guard/releases/download/v1.2.4/") for c in calls))
 
     def test_self_update_bad_checksum_installs_nothing(self):
         download, _ = self._release(sums_ok=False)
@@ -2689,7 +2689,7 @@ class T112UpdateNotice(unittest.TestCase):
     def test_self_update_check_option(self):
         rc, out = quiet(cli.main, ["self-update", "--check"])
         self.assertEqual(rc, 0)
-        self.assertIn("1.2.3 is out", out)
+        self.assertIn("1.2.4 is out", out)
 
     def test_verify_download_uses_sha256sum(self):
         d = Path(tempfile.mkdtemp())
@@ -2723,14 +2723,14 @@ class T113Tray(unittest.TestCase):
         old = {"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time() - 9 * 86400}, "watch": True, "quarantine": 0}
         self.assertEqual(tray.tray_state(old)[0], "sigs")
         self.assertEqual(tray.tray_state({"info": {"clamav": None}, "watch": True})[0], "sigs")
-        upd = {"version": "1.2.3", "tag": "v1.2.3", "url": ""}
+        upd = {"version": "1.2.4", "tag": "v1.2.4", "url": ""}
         self.assertEqual(tray.tray_state(fresh, upd)[0], "update")
         self.assertEqual(tray.tray_state(old, upd)[0], "sigs")             # signatures outrank an update
         threat = dict(fresh, quarantine=2)
         lvl, tip = tray.tray_state(threat, upd)
         self.assertEqual(lvl, "threat")
         self.assertIn("2 items in quarantine", tip)
-        self.assertIn("1.2.3", tip)
+        self.assertIn("1.2.4", tip)
         self.assertIn("Downloads watch is OFF", tray.tray_state(dict(fresh, watch=False))[1])
 
     def _window(self):
@@ -2765,7 +2765,7 @@ class T113Tray(unittest.TestCase):
         self.assertTrue(any(l.startswith("Downloads watch") for l in labels))
         self.assertFalse(t.a_new.isVisible())
         t.refresh({"info": {"clamav": {"daily": {}}, "clamav_mtime": time.time()}, "watch": True, "quarantine": 1},
-                  {"version": "1.2.3", "tag": "v1.2.3", "url": ""})
+                  {"version": "1.2.4", "tag": "v1.2.4", "url": ""})
         self.assertTrue(t.a_new.isVisible())
         self.assertIn("Update available", t.a_new.text())
         self.assertIn("ON (turn off)", t.a_watch.text())
@@ -2801,9 +2801,9 @@ class T113Tray(unittest.TestCase):
         self._settle(app, w)
         self.assertFalse(w.banner.isVisible())
         w.show()
-        w.show_update({"version": "1.2.3", "tag": "v1.2.3", "url": ""})
+        w.show_update({"version": "1.2.4", "tag": "v1.2.4", "url": ""})
         self.assertTrue(w.banner.isVisible())
-        self.assertIn("1.2.3", w.banner_text.text())
+        self.assertIn("1.2.4", w.banner_text.text())
         w.show_update(None)
         self.assertFalse(w.banner.isVisible())
         cfg = common.load_config()

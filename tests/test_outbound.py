@@ -127,7 +127,7 @@ class T01Connections(Base):
         mine = self.f.sock("203.0.113.10")
         cs = self.collect()
         self.assertEqual([c.remote_ip for c in cs], ["203.0.113.10"])
-        self.assertEqual(cs[0].program, outbound.UNKNOWN)
+        self.assertEqual(cs[0].program, "Program already closed")
         self.assertEqual(len(self.collect(include_local=True)), 2)
         del other, mine
 

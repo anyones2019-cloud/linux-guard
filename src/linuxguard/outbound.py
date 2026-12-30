@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import common
 from .outbound_games import Catalog, clean
-from . import outbound_apps
+from . import outbound_apps, outbound_names
 
 UNKNOWN = "(unknown program)"
 OUTBOUND_UNIT = "linux-guard-outbound.service"
@@ -370,8 +370,8 @@ def get_catalog(refresh=False):
 def collect(include_local=False, proc="/proc", uid=None, catalog=None):
     """Outgoing TCP connections and UDP sockets with a fixed destination."""
     uid = os.geteuid() if uid is None else uid
-    chosen = [s for s in outgoing(read_sockets(proc), include_local) if uid == 0 or s["uid"] == uid]
-    owners = socket_owners(proc, {s["inode"] for s in chosen if s["inode"] != "0"}, uid)
+    chosen = [s for s in outgoing(read_sockets(proc), include_local) if uid == 0 or s["uid"] in (uid, 0)]
+    owners = socket_owners(proc, {s["inode"] for s in chosen if s["inode"] != "0"}, 0 if uid != 0 else uid)
     catalog = catalog if catalog is not None else get_catalog()
     cache = {}
     out = []
@@ -387,13 +387,25 @@ def collect(include_local=False, proc="/proc", uid=None, catalog=None):
                     cache[pid] = info, p
                 info, p = cache[pid]
                 groups.setdefault(info["id"], (pid, info, p))
-            items = list(groups.items()) or [(outbound_apps.unknown()["id"], (0, outbound_apps.unknown(), {}))]
+            if groups:
+                for _key, (pid, info, _p) in groups.items():
+                    outbound_names.remember(s, info, pid)
+            else:
+                info = outbound_names.resolve_missing(s, uid)
+                groups[info["id"]] = (0, info, {})
+            items = list(groups.items())
             for key, (pid, info, p) in items:
-                out.append(Connection(clean(info["name"]), pid, username(s["uid"]), s["proto"], s["remote_ip"],
+                shown_uid = s["uid"]
+                if pid == 0 and shown_uid == 0:
+                    hit = outbound_names.recall(s)
+                    if hit and hit.get("uid") not in (None, 0):
+                        shown_uid = hit["uid"]
+                out.append(Connection(clean(info["name"]), pid, username(shown_uid), s["proto"], s["remote_ip"],
                                       s["remote_port"],
                                       TCP_STATES.get(s["state"], s["state"]) if s["proto"] == "tcp" else "connected",
                                       flatpak=p.get("flatpak", ""), app_id=key, process=p.get("comm", ""),
                                       friendly=info, never_seen=key not in seen))
+    outbound_names.save_memory(outbound_names.memory_path())
     return out
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3 - 2026-12-30 (unreleased)
+
+**WHO MADE THAT CONNECTION?** Outbound Watch no longer leaves a bare "(unknown program)" when it can do better.
+A connection is often unnamed because the program closed before the list was read, or because the socket belongs to a system service whose files a normal user cannot inspect.
+Linux Guard now remembers the program that owned a socket, reads the systemd service or app group from the socket when it can, and can ask the administrator helper to remember the owner while the connection is open.
+If the program still cannot be named, the list says "System service (root)" or "Program already closed", and a destination hint is marked "possibly" when the address is shared, such as Fastly or CloudFront.
+The button "Identify system connections..." asks for the administrator password once and does not turn blocking on.
+
 ## 1.2.2 - 2026-12-29
 
 **EXTRA! EXTRA! LINUX GUARD PUTS ITS VERSION NUMBER ON THE FRONT PAGE!**

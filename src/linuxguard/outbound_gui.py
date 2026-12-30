@@ -200,6 +200,9 @@ class OutboundPanel(QWidget):
         row2.addStretch(1)
         row2.addWidget(self.b_on)
         row2.addWidget(self.b_off)
+        self.b_identify = QPushButton("Identify system connections...")
+        self.b_identify.setToolTip("Ask for the administrator password once, so Linux Guard can name short-lived and system connections. This does not turn blocking on.")
+        row2.addWidget(self.b_identify)
         lay.addLayout(row2)
         self.control_label = QLabel("Outbound Control: not checked yet.")
         self.control_label.setWordWrap(True)
@@ -218,6 +221,7 @@ class OutboundPanel(QWidget):
         self.all_tree.itemSelectionChanged.connect(self._selection)
         self.game_tree.itemSelectionChanged.connect(self._selection)
         self.b_set.clicked.connect(lambda: self.set_mode(self.mode.currentData()))
+        self.b_identify.clicked.connect(self.start_identify)
         self.b_default.clicked.connect(lambda: self.set_mode("default"))
         self.b_lookup.clicked.connect(self.lookup)
         self.b_add.clicked.connect(self.add_game)
@@ -781,6 +785,21 @@ class OutboundPanel(QWidget):
             from PySide6.QtCore import QTimer
             QTimer.singleShot(100, self._refresh_later)
             return
+        self.refresh()
+
+    def start_identify(self):
+        from PySide6.QtWidgets import QMessageBox
+        from . import outbound_names
+        ans = QMessageBox.question(
+            self, "Identify system connections?",
+            "Linux Guard can remember which program opened a connection, including short-lived programs and system services.\n\n"
+            "This asks for the administrator password once. It does not turn blocking on, and it does not block system services.\n\n"
+            "Start this?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ans != QMessageBox.Yes:
+            return
+        ok, msg = outbound_names.enable_identify(gui=True)
+        QMessageBox.information(self, "Identify system connections", msg)
         self.refresh()
 
     def set_mode(self, mode):
