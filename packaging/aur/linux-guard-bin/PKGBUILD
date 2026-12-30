@@ -52,9 +52,7 @@ source=("Linux-Guard-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgv
         "hook-news.sh"
         "hook-pacnew.sh")
 noextract=("Linux-Guard-${pkgver}-x86_64.AppImage")
-# TODO before releasing 1.2.3: replace the placeholder with the SHA256 of the final published
-# v1.2.3 AppImage (from that release's SHA256SUMS), then regenerate .SRCINFO.
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
+sha256sums=('173d3bda6c0ee47fca039ebe658d35618d97e2996eea950057e220ed446d4afc'
             'db679ad517361bbe1bb3a833bc08a35b09a7ada5b40542a99ae70e04cb572938'
             '456c97385367f01bbccbed672b6e536adba2daaf92eb9716da33c0827655e86f'
             'f8b803f8971a891b3ee14f524d1450ad4651cde33a198ebd5c98c82f11fbb9e6'
